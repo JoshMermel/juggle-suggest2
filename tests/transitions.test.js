@@ -138,9 +138,26 @@ describe('transitions.js ground-state entry & exit', () => {
     const patterns = [
       '51', '741', '615', '7531', '9551', '423', '534', '3[11][22]',
       '(6x,2x)*', '(8x,4x)*', '(8,4)(4,8)', '(6x,6x)', '([44],2x)(2x,[44])',
-      '(4,2x)*', '(6x,4)*', '([42],4x)*', '4x1(4x,3x)*', '(3x,4)!3x',
+      '(4,2)', '(2,4)', '(6,4)', '(4,2x)*', '(6x,4)*', '([42],4x)*', '4x1(4x,3x)*', '(3x,4)!3x',
       '(4,5x)(4,1x)!R5x41x', 'R3R3xL3L3x', '(4,2x)!2L1', '(2x,4)301x',
     ];
+
+    // Explicitly verify (4,2) arrives at (4,2) (not mirror (2,4)) under default right-hand start
+    const fourTwoMhn = parseMixed('(4,2)');
+    const fourTwo = computeGroundTransitions(fourTwoMhn);
+    assert.equal(fourTwo.balls, 3);
+    const fourTwoState = computeMhnState(fourTwoMhn);
+    const fourTwoBaseR = asyncGroundState(3, RIGHT);
+    const fourTwoBaseL = asyncGroundState(3, LEFT);
+    const fourTwoOk = [fourTwoBaseR, fourTwoBaseL].some((st) => {
+      try {
+        const reached = applyTransition(st, fourTwo.entry, false);
+        return JSON.stringify(reached) === JSON.stringify(fourTwoState);
+      } catch {
+        return false;
+      }
+    });
+    assert.ok(fourTwoOk, `Entry "${fourTwo.entry}" for (4,2) did not reach (4,2) under default right-hand start`);
 
     const stateEq = (a, b) => {
       const len = Math.max(a[0].length, b[0].length);
@@ -166,11 +183,14 @@ describe('transitions.js ground-state entry & exit', () => {
             { st: asyncGroundState(res.balls, LEFT), leftOnEven: true },
           ];
 
-      // Entry must transform at least one polarity of base into exact patState
+      // Entry must transform at least one polarity of base into exact patState.
+      // For non-vanilla patterns (odd-ball sync & mixed), the printed string must be
+      // self-contained under JugglingLab's default right-hand start (including leading 'L' when needed).
       assert.ok(res.entry !== null, `Missing entry for ${pat}`);
       const entryOk = bases.some(({ st, leftOnEven }) => {
         try {
-          return stateEq(applyTransition(st, res.entry, leftOnEven), patState);
+          const startHandParity = mhn.isVanillaAsync ? leftOnEven : false;
+          return stateEq(applyTransition(st, res.entry, startHandParity), patState);
         } catch {
           return false;
         }

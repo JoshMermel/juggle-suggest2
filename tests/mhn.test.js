@@ -5,6 +5,7 @@ import {
   classifyPrefixMode,
   effectiveSwitchRepeat,
   expandMhn,
+  formatMhnBeat,
   fromLegacySiteswap,
   isValidMhn,
   suggestUnified,
@@ -251,5 +252,42 @@ describe('mhn.js match-input suggestUnified', () => {
     assert.equal(trailingZero.error, undefined);
     assert.ok(!trailingZero.suffix.startsWith('x'), `Should not emit 'x' after '0': "${trailingZero.suffix}"`);
     assert.equal(isValidMhn(parseMixed('cu(4,4 )!( 2, 5)!0' + trailingZero.suffix)), true);
+  });
+
+  it('preserves valid L/R patterns, honors trailing L/R hand choice, and guards throw-33 x in multiplexes', () => {
+    for (const validPat of ['R3', 'L531', 'R5', 'L441', 'L 531']) {
+      for (const allowMultiplex of [false, true]) {
+        const res = suggestUnified(validPat, allowMultiplex, 0);
+        assert.equal(res.error, undefined, `Unexpected error for "${validPat}": ${res.error}`);
+        assert.equal(res.suffix, '', `Valid pattern "${validPat}" should not be altered (got "${validPat + res.suffix}")`);
+        assert.equal(isValidMhn(res.mhn), true);
+      }
+    }
+
+    // Trailing L/R must be honored (never immediately overridden by an opposite L/R token)
+    for (const prefix of ['5R', '5L', '(4,4)R', 'R', 'L']) {
+      for (const allowMultiplex of [false, true]) {
+        const res = suggestUnified(prefix, allowMultiplex, 0);
+        assert.equal(res.error, undefined, `Unexpected error for "${prefix}": ${res.error}`);
+        assert.ok(res.suffix.length > 0, `Trailing hand "${prefix}" should produce a non-empty suffix`);
+        assert.ok(!/^[LR]/.test(res.suffix), `Suffix "${res.suffix}" immediately overrode trailing hand in "${prefix}"`);
+        const full = parseMixed(prefix + res.suffix);
+        assert.equal(full.error, undefined);
+        assert.equal(isValidMhn(full), true);
+      }
+    }
+
+    // Throw 33 ('x') inside a multiplex must be space-separated so it is never parsed as a crossing modifier
+    const formatted = formatMhnBeat([
+      { value: 34, crosses: false },
+      { value: 33, crosses: false },
+    ]);
+    assert.equal(formatted, '[y x]');
+    const reparsed = parseMixed(formatted);
+    assert.equal(reparsed.error, undefined);
+    assert.deepEqual(reparsed.cells[1][0], [
+      { value: 34, crosses: false },
+      { value: 33, crosses: false },
+    ]);
   });
 });

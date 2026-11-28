@@ -401,7 +401,7 @@ export function computeGroundTransitions(mhn) {
 
   const entry = pickBestTransition([
     findTransitionBetweenStates(baseR, patternState, { initialLeftOnEven: false }),
-    findTransitionBetweenStates(baseL, patternState, { initialLeftOnEven: true }),
+    findTransitionBetweenStates(baseL, patternState, { initialLeftOnEven: false }),
   ]);
   const exit = pickBestTransition([
     findTransitionBetweenStates(patternState, baseR, { initialLeftOnEven: exitLeftOnEven }),

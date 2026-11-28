@@ -24,10 +24,17 @@ let copyResetTimer = null;
 let currentPattern = '';
 let currentMhn = null;
 let currentDecomposed = null;
+let currentSuggestionMode = '';
+let lastPrefix = '';
+let lastAddedBeats = 0;
+let hasInputError = false;
 let extraSuffixSteps = 0;
 
 async function copyToClipboard() {
-  const text = suggestbox.getSuggestion();
+  if (hasInputError || !currentPattern) {
+    return;
+  }
+  const text = currentPattern;
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text);
@@ -73,11 +80,31 @@ function showError(message) {
   const errorBox = document.getElementById('error');
   const errorText = document.getElementById('error-text');
   errorText.textContent = message;
-  errorBox.hidden = false;
+  errorBox.classList.remove('is-empty');
 }
 
 function hideError() {
-  document.getElementById('error').hidden = true;
+  const errorBox = document.getElementById('error');
+  const errorText = document.getElementById('error-text');
+  errorText.textContent = '';
+  errorBox.classList.add('is-empty');
+}
+
+function setStaleState(stale) {
+  hasInputError = stale;
+  document.getElementById('copy').disabled = stale || !currentPattern;
+  updateStarButton();
+
+  const staleTargets = [
+    document.querySelector('.animator-column'),
+    document.getElementById('orbits-graph'),
+    document.getElementById('transitions-section'),
+  ];
+  for (const el of staleTargets) {
+    if (el) {
+      el.classList.toggle('is-stale', stale);
+    }
+  }
 }
 
 function updateStarButton() {
@@ -85,7 +112,7 @@ function updateStarButton() {
   const starred = store.isStarred(currentPattern);
   btn.setAttribute('aria-pressed', String(starred));
   btn.textContent = starred ? '\u2605 Starred' : '\u2606 Star';
-  btn.disabled = !currentPattern;
+  btn.disabled = hasInputError || !currentPattern;
 }
 
 function updateStepperUI(hasPrefix, addedBeats = 0, hasError = false, lockedByStar = false) {
@@ -221,7 +248,7 @@ function renderStarredList() {
     loadBtn.addEventListener('click', () => {
       extraSuffixSteps = 0;
       suggestbox.setText(pattern);
-      updateSuggestion(pattern);
+      updateSuggestion(pattern, { forceRefresh: true });
       suggestbox.focus();
     });
     wrap.appendChild(loadBtn);
@@ -243,14 +270,36 @@ function renderStarredList() {
   }
 }
 
-function updateSuggestion(prefix, { rollbackStepsTo = null } = {}) {
+function updateSuggestion(prefix, { forceRefresh = false, rollbackStepsTo = null } = {}) {
   syncUrlPrefix(prefix);
+
+  const vanilla = document.getElementById('vanilla').checked;
+  const modeKey = vanilla ? 'vanilla' : 'multiplex';
+
+  // Keep the current completion stable while the user types forward into it.
+  if (
+    !forceRefresh &&
+    prefix &&
+    lastPrefix &&
+    !hasInputError &&
+    currentPattern &&
+    currentMhn &&
+    currentSuggestionMode === modeKey &&
+    prefix.length >= lastPrefix.length &&
+    currentPattern.startsWith(prefix)
+  ) {
+    lastPrefix = prefix;
+    suggestbox.setSuggestion(currentPattern);
+    hideError();
+    setStaleState(false);
+    updateStepperUI(true, lastAddedBeats, false, Boolean(currentMhn.switchRepeat));
+    return;
+  }
 
   let suffix;
   let mhn;
   let addedBeats = 0;
 
-  const vanilla = document.getElementById('vanilla').checked;
   if (!prefix) {
     extraSuffixSteps = 0;
     const sync = Math.random() < 0.5;
@@ -263,11 +312,13 @@ function updateSuggestion(prefix, { rollbackStepsTo = null } = {}) {
       if (rollbackStepsTo !== null) {
         extraSuffixSteps = rollbackStepsTo;
         showError(result.error);
-        updateStepperUI(true, 0, true);
+        updateStepperUI(true, lastAddedBeats, true);
         return;
       }
+      lastPrefix = '';
       suggestbox.setSuggestion('');
       showError(result.error);
+      setStaleState(true);
       updateStepperUI(true, 0, true);
       return;
     }
@@ -281,11 +332,14 @@ function updateSuggestion(prefix, { rollbackStepsTo = null } = {}) {
   currentPattern = fullPattern;
   currentMhn = mhn;
   currentDecomposed = decomposed;
+  currentSuggestionMode = modeKey;
+  lastPrefix = prefix;
+  lastAddedBeats = addedBeats;
 
   suggestbox.setSuggestion(fullPattern);
   hideError();
+  setStaleState(false);
   updateStepperUI(Boolean(prefix), addedBeats, false, Boolean(mhn.switchRepeat));
-  updateStarButton();
 
   const colorByOrbit = document.getElementById('by_orbit').checked;
   setMhn(mhn, colorByOrbit, decomposed);
@@ -307,7 +361,7 @@ function initApp() {
   for (const radio of document.querySelectorAll('input[name="options"]')) {
     radio.addEventListener('change', () => {
       extraSuffixSteps = 0;
-      updateSuggestion(suggestbox.getText());
+      updateSuggestion(suggestbox.getText(), { forceRefresh: true });
     });
   }
 
@@ -323,13 +377,13 @@ function initApp() {
   }
 
   document.getElementById('randomize').addEventListener('click', () => {
-    updateSuggestion(suggestbox.getText());
+    updateSuggestion(suggestbox.getText(), { forceRefresh: true });
   });
 
   document.getElementById('copy').addEventListener('click', copyToClipboard);
 
   document.getElementById('star').addEventListener('click', () => {
-    if (!currentPattern) {
+    if (hasInputError || !currentPattern) {
       return;
     }
     store.toggleStar(currentPattern);
@@ -340,7 +394,7 @@ function initApp() {
   document.getElementById('suffix-shorter').addEventListener('click', () => {
     if (extraSuffixSteps > 0) {
       extraSuffixSteps -= 1;
-      updateSuggestion(suggestbox.getText());
+      updateSuggestion(suggestbox.getText(), { forceRefresh: true });
     }
   });
 
@@ -351,7 +405,7 @@ function initApp() {
     }
     const prevSteps = extraSuffixSteps;
     extraSuffixSteps += 1;
-    updateSuggestion(prefix, { rollbackStepsTo: prevSteps });
+    updateSuggestion(prefix, { forceRefresh: true, rollbackStepsTo: prevSteps });
   });
 
   const speedSlider = document.getElementById('animation_speed');

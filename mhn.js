@@ -35,6 +35,20 @@ export function formatMhnThrow(t) {
   return asyncToToss(t.value) + (t.crosses ? 'x' : '');
 }
 
+export function formatMhnThrowList(throws, prevCanAttachX = false) {
+  let out = '';
+  let canAttachX = prevCanAttachX;
+  for (const thr of throws) {
+    const text = formatMhnThrow(thr);
+    if (canAttachX && text.startsWith('x')) {
+      out += ' ';
+    }
+    out += text;
+    canAttachX = !thr.crosses;
+  }
+  return out;
+}
+
 export function formatMhnBeat(throws) {
   if (!throws || throws.length === 0) {
     return '0';
@@ -42,7 +56,7 @@ export function formatMhnBeat(throws) {
   if (throws.length === 1) {
     return formatMhnThrow(throws[0]);
   }
-  return '[' + throws.map(formatMhnThrow).join('') + ']';
+  return '[' + formatMhnThrowList(throws, false) + ']';
 }
 
 // Parser states for unified JugglingLab solo siteswap notation.
@@ -109,6 +123,7 @@ export function parseMixed(str) {
     switchRepeat: false,
     openBeat: -1,
     openHand: RIGHT,
+    pendingHand: null,
     error: undefined,
   };
 
@@ -152,6 +167,7 @@ export function parseMixed(str) {
         s.error = unexpected(ch, pos, "a toss, '(', '[', 'L', or 'R' before '*'");
         return;
       }
+      s.pendingHand = null;
       s.switchRepeat = true;
       s.items.push({ kind: 'star' });
       s.state = MixedState.AFTER_STAR;
@@ -160,6 +176,7 @@ export function parseMixed(str) {
     if (ch === 'L' || ch === 'R') {
       const wantLeft = ch === 'L';
       s.leftOnEven = (s.period % 2 === 0) ? wantLeft : !wantLeft;
+      s.pendingHand = wantLeft ? LEFT : RIGHT;
       s.hasMixed = true;
       if (s.period > 0) {
         s.isVanillaAsync = false;
@@ -170,6 +187,7 @@ export function parseMixed(str) {
     }
     if (ch === '(') {
       markSync();
+      s.pendingHand = null;
       const beat = s.period;
       ensureBeat(beat);
       s.openBeat = beat;
@@ -181,6 +199,7 @@ export function parseMixed(str) {
     }
     if (ch === '[') {
       markAsync();
+      s.pendingHand = null;
       const beat = s.period;
       const hand = activeAsyncHand(beat);
       ensureBeat(beat);
@@ -193,6 +212,7 @@ export function parseMixed(str) {
     }
     if (isValidAsyncToss(ch)) {
       markAsync();
+      s.pendingHand = null;
       const beat = s.period;
       const hand = activeAsyncHand(beat);
       ensureBeat(beat);
@@ -729,7 +749,7 @@ function getPrefixConstraints(parsed) {
   return { ups, locked, openMultiplex };
 }
 
-function computeMixedDowns(parsed, totalPeriod) {
+function computeMixedDowns(parsed, totalPeriod, switchRepeat = false) {
   const downs = [new Array(totalPeriod).fill(0), new Array(totalPeriod).fill(0)];
   for (let h = 0; h < 2; h++) {
     for (let t = 0; t < parsed.period; t++) {
@@ -737,7 +757,7 @@ function computeMixedDowns(parsed, totalPeriod) {
         if (thr.value === 0) {
           continue;
         }
-        const { hand: dh, beat: dt } = destCellForThrow(h, t, thr.value, thr.crosses, totalPeriod, false);
+        const { hand: dh, beat: dt } = destCellForThrow(h, t, thr.value, thr.crosses, totalPeriod, switchRepeat);
         downs[dh][dt] += 1;
       }
     }
@@ -761,6 +781,13 @@ function maxMixedLengthToCheck(parsed) {
 
 function mixedNoConflict(parsed, constraints, downs, totalPeriod, allowMultiplex) {
   const { ups, locked, openMultiplex } = constraints;
+  if (parsed.pendingHand !== null && parsed.period < totalPeriod) {
+    // A trailing L/R pins the next beat to an async throw on pendingHand, so the
+    // opposite hand cannot have a ball landing on that beat.
+    if (downs[1 - parsed.pendingHand][parsed.period] > 0) {
+      return false;
+    }
+  }
   for (let h = 0; h < 2; h++) {
     for (let t = 0; t < totalPeriod; t++) {
       if (t < parsed.period) {
@@ -799,13 +826,7 @@ function buildMixedSuffix(parsed, added, totalPeriod) {
     return check(LEFT) || check(RIGHT);
   };
 
-  const formatAddedList = (list, canAttach) => {
-    const text = list.map(formatMhnThrow).join('');
-    if (canAttach && text.startsWith('x')) {
-      return ' ' + text;
-    }
-    return text;
-  };
+  const formatAddedList = (list, canAttach) => formatMhnThrowList(list, canAttach);
 
   const closeSyncAfterRight = (syncBeat) => {
     // A sync pair at syncBeat needs '!' if it's the last beat of the pattern
@@ -902,8 +923,9 @@ function solveMixedFromParsed(parsed, input, allowMultiplex, extraSteps = 0) {
   let foundDowns = null;
   let foundCount = 0;
   let multiplexPossible = false;
+  const minS = parsed.pendingHand !== null ? 1 : 0;
 
-  for (let s = 0; s <= searchLimit; s++) {
+  for (let s = minS; s <= searchLimit; s++) {
     if (s > baseLimit && foundCount === 0) {
       break;
     }
@@ -911,7 +933,8 @@ function solveMixedFromParsed(parsed, input, allowMultiplex, extraSteps = 0) {
     if (totalPeriod === 0) {
       continue;
     }
-    const downs = computeMixedDowns(parsed, totalPeriod);
+    const implicitSr = parsed.isVanillaAsync && (totalPeriod % 2 === 1);
+    const downs = computeMixedDowns(parsed, totalPeriod, implicitSr);
     if (mixedNoConflict(parsed, constraints, downs, totalPeriod, allowMultiplex)) {
       if (foundCount === stepsWanted) {
         foundS = s;
@@ -932,6 +955,7 @@ function solveMixedFromParsed(parsed, input, allowMultiplex, extraSteps = 0) {
   }
 
   const totalPeriod = parsed.period + foundS;
+  const implicitSr = parsed.isVanillaAsync && (totalPeriod % 2 === 1);
   const goal = [new Array(totalPeriod).fill(0), new Array(totalPeriod).fill(0)];
 
   for (let h = 0; h < 2; h++) {
@@ -948,6 +972,10 @@ function solveMixedFromParsed(parsed, input, allowMultiplex, extraSteps = 0) {
         goal[h][t] = foundDowns[h][t];
       }
     }
+  }
+
+  if (parsed.pendingHand !== null && parsed.period < totalPeriod) {
+    goal[parsed.pendingHand][parsed.period] = Math.max(1, goal[parsed.pendingHand][parsed.period]);
   }
 
   // If a new suffix beat has no catches on either hand yet, leave it empty (0 or absorbed)
@@ -981,7 +1009,11 @@ function solveMixedFromParsed(parsed, input, allowMultiplex, extraSteps = 0) {
       if (v <= 0 || v > MAX_TOSS) {
         return null;
       }
-      const naturalDest = (v % 2 === 0) ? src.hand : (1 - src.hand);
+      const wraps = Math.floor((src.beat + v) / totalPeriod);
+      let naturalDest = (v % 2 === 0) ? src.hand : (1 - src.hand);
+      if (implicitSr && wraps % 2 === 1) {
+        naturalDest = 1 - naturalDest;
+      }
       const crosses = naturalDest !== dst.hand;
       added[src.hand][src.beat].push({ value: v, crosses });
     }
@@ -1060,14 +1092,23 @@ export function suggestUnified(input, allowMultiplex, extraSteps = 0) {
     return res.error !== undefined ? res : { ...res, mode: mode === 'mixed' ? 'mixed' : mode };
   }
 
-  // Match-input: keep pure async and pure sync 100% faithful to classic behavior
-  // (including when the user inserts spaces like "z x y" or "(4, 2x)").
-  if (mode !== 'mixed') {
-    const stripped = input.replace(/ /g, '');
+  // Match-input: keep pure async (including leading L/R hand prefix) and pure sync
+  // 100% faithful to classic behavior, preserving implicit odd-period mirroring.
+  const isLeadingHandPureAsync =
+    mode === 'mixed' &&
+    parsed.isVanillaAsync &&
+    !parsed.hasSync &&
+    parsed.period > 0 &&
+    parsed.pendingHand === null;
+
+  if (mode !== 'mixed' || isLeadingHandPureAsync) {
+    const stripped = isLeadingHandPureAsync
+      ? input.replace(/ /g, '').replace(/^[LR]+/, '')
+      : input.replace(/ /g, '');
     if (stripped.length === 0) {
       return { error: 'Pattern is empty.' };
     }
-    const isSync = mode === 'sync';
+    const isSync = !isLeadingHandPureAsync && mode === 'sync';
     const allowAppendX = CAN_APPEND_X_STATES.has(parsed.state);
     const legacy = legacySuggestBest(stripped, allowMultiplex, isSync, extraSteps, allowAppendX);
     if (legacy.error !== undefined) {
