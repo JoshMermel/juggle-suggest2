@@ -1,4 +1,3 @@
-import { maxLandings } from './orbits.js';
 import { LEFT, RIGHT, destHandForThrow, expandMhn } from './mhn.js';
 import { mod } from './utils.js';
 
@@ -8,81 +7,15 @@ export const DWELL = 0.5;
 export const DWELL_DISTANCE = 4;
 const MAX_HOLD = 0.4;
 
-// Computes the longest staggered hold time for stacked duplicate throws on a beat.
-function maxHoldForBeat(throws) {
-  const counts = new Map();
-  let maxCount = 0;
-  for (const t of throws) {
-    if (t === 0) {
-      continue;
-    }
-    const c = (counts.get(t) || 0) + 1;
-    counts.set(t, c);
-    if (c > maxCount) {
-      maxCount = c;
-    }
-  }
-  return maxCount > 1 ? MAX_HOLD * (maxCount - 1) / maxCount : 0;
-}
-
-// Builds a repeating schedule of throw events for left and right hands.
-export function buildHandSchedule(siteswap, is_sync) {
-  if (!siteswap || siteswap.length === 0) {
-    return { cycleLength: 0, left: [], right: [] };
-  }
-
-  const max_landings = maxLandings(siteswap, is_sync);
-  const left = [];
-  const right = [];
-
-  if (is_sync) {
-    // Sync siteswaps have even length; pair (2k, 2k+1) is thrown at time t = 2k.
-    const cycleLength = siteswap.length;
-    for (let t = 0; t < cycleLength; t += 2) {
-      if (siteswap[t].some(v => v !== 0)) {
-        left.push({
-          time: t,
-          maxLanding: max_landings[t],
-          maxHold: maxHoldForBeat(siteswap[t]),
-        });
-      }
-      if (t + 1 < siteswap.length && siteswap[t + 1].some(v => v !== 0)) {
-        right.push({
-          time: t,
-          maxLanding: max_landings[t + 1],
-          maxHold: maxHoldForBeat(siteswap[t + 1]),
-        });
-      }
-    }
-    return { cycleLength, left, right };
-  }
-
-  // Async siteswaps alternate L/R on even/odd beats; odd periods double before hands repeat.
-  const cycleLength = (siteswap.length % 2 === 0) ? siteswap.length : siteswap.length * 2;
-  for (let t = 0; t < cycleLength; t++) {
-    const beatIdx = t % siteswap.length;
-    if (siteswap[beatIdx].some(v => v !== 0)) {
-      const event = {
-        time: t,
-        maxLanding: max_landings[beatIdx],
-        maxHold: maxHoldForBeat(siteswap[beatIdx]),
-      };
-      if (t % 2 === 0) {
-        left.push(event);
-      } else {
-        right.push(event);
-      }
-    }
-  }
-
-  return { cycleLength, left, right };
+function isHeldTwo(thr) {
+  return thr.value === 2 && !thr.crosses;
 }
 
 function maxHoldForMhnBeat(throws) {
   const counts = new Map();
   let maxCount = 0;
   for (const thr of throws) {
-    if (thr.value === 0) {
+    if (thr.value === 0 || isHeldTwo(thr)) {
       continue;
     }
     const key = `${thr.value}:${thr.crosses ? 1 : 0}`;
@@ -96,7 +29,7 @@ function maxHoldForMhnBeat(throws) {
 }
 
 // Builds a repeating hand schedule directly from an MHN pattern (handles async,
-// sync, '*', '!', 'L'/'R', async 'x', and mixed sync/async transitions).
+// sync, '*', '!', 'L'/'R', async 'x', held '2's, and mixed sync/async transitions).
 export function buildHandScheduleFromMhn(mhn) {
   if (!mhn || mhn.period === 0) {
     return { cycleLength: 0, left: [], right: [] };
@@ -105,6 +38,7 @@ export function buildHandScheduleFromMhn(mhn) {
   const expanded = expandMhn(mhn);
   const P = expanded.period;
   const maxLand = [new Array(P).fill(0), new Array(P).fill(0)];
+  const hasAirLanding = [new Array(P).fill(false), new Array(P).fill(false)];
 
   for (let h = 0; h < 2; h++) {
     for (let t = 0; t < P; t++) {
@@ -115,6 +49,9 @@ export function buildHandScheduleFromMhn(mhn) {
         const dh = destHandForThrow(h, thr.value, thr.crosses);
         const dt = mod(t + thr.value, P);
         maxLand[dh][dt] = Math.max(maxLand[dh][dt], thr.value);
+        if (!isHeldTwo(thr)) {
+          hasAirLanding[dh][dt] = true;
+        }
       }
     }
   }
@@ -122,14 +59,16 @@ export function buildHandScheduleFromMhn(mhn) {
   const left = [];
   const right = [];
   for (let t = 0; t < P; t++) {
-    if (expanded.cells[LEFT][t].some(thr => thr.value > 0)) {
+    const leftAirOut = expanded.cells[LEFT][t].some(thr => thr.value > 0 && !isHeldTwo(thr));
+    if (leftAirOut || hasAirLanding[LEFT][t]) {
       left.push({
         time: t,
         maxLanding: maxLand[LEFT][t],
         maxHold: maxHoldForMhnBeat(expanded.cells[LEFT][t]),
       });
     }
-    if (expanded.cells[RIGHT][t].some(thr => thr.value > 0)) {
+    const rightAirOut = expanded.cells[RIGHT][t].some(thr => thr.value > 0 && !isHeldTwo(thr));
+    if (rightAirOut || hasAirLanding[RIGHT][t]) {
       right.push({
         time: t,
         maxLanding: maxLand[RIGHT][t],

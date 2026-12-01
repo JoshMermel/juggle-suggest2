@@ -44,14 +44,37 @@ body {
 .layout {
   display: grid;
   grid-template-columns: minmax(250px, 310px) auto minmax(240px, 1fr);
-  gap: 32px;
+  grid-template-rows: auto 1fr;
+  column-gap: 32px;
+  row-gap: 14px;
   align-items: start;
 }
 
-.controls-column {
+.top-controls,
+.settings-column {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+}
+
+.top-controls {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.settings-column {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.animator-column {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
+.orbits-column {
+  grid-column: 3;
+  grid-row: 1 / span 2;
 }
 
 h1 {
@@ -106,6 +129,70 @@ h2 {
   position: relative;
   color: #933;
   background: transparent;
+}
+
+.autocomplete-input::placeholder {
+  color: #888;
+  font-size: 0.92rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+/* Wrapping full completion bar + tap-to-accept target */
+.completion-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid #ddd;
+  border-radius: 2px;
+  background: #fafafa;
+  color: #222;
+  text-align: left;
+  cursor: pointer;
+}
+
+.completion-bar:hover:not(:disabled) {
+  background: #f0f0f0;
+  border-color: #999;
+}
+
+.completion-bar:disabled {
+  cursor: default;
+  opacity: 0.8;
+}
+
+.completion-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.96rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.completion-prefix {
+  color: #933;
+  font-weight: 600;
+}
+
+.completion-suffix {
+  color: #666;
+}
+
+.completion-badge {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border: 1px solid #bbb;
+  border-radius: 2px;
+  background: #fff;
+  color: #333;
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.completion-badge[hidden] {
+  display: none;
 }
 
 /* Error message (reserves space to avoid layout shift) */
@@ -175,11 +262,12 @@ h2 {
 }
 
 .btn-step {
-  padding: 2px 8px;
-  min-width: 28px;
+  padding: 6px 10px;
+  min-width: 38px;
+  min-height: 36px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.92rem;
-  line-height: 1.3;
+  font-size: 1rem;
+  line-height: 1.2;
 }
 
 .stepper-value {
@@ -426,13 +514,44 @@ canvas {
 }
 
 @media (max-width: 900px) {
+  .page {
+    padding: 14px 12px;
+  }
+
   .layout {
     grid-template-columns: 1fr;
-    gap: 24px;
+    grid-template-rows: auto;
+    gap: 16px;
+  }
+
+  .top-controls,
+  .animator-column,
+  .settings-column,
+  .orbits-column {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .top-controls {
+    order: 1;
+  }
+
+  .animator-column {
+    order: 2;
+  }
+
+  .settings-column {
+    order: 3;
   }
 
   .orbits-column {
+    order: 4;
     padding-top: 14px;
     border-top: 1px solid #ddd;
+  }
+
+  canvas {
+    width: min(350px, 100%);
+    height: clamp(240px, 44vh, 360px);
   }
 }

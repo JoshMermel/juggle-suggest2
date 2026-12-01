@@ -1,5 +1,6 @@
 const CACHE_PREFIX = 'juggle-suggest2-';
-const CACHE_NAME = `${CACHE_PREFIX}v4`;
+const CACHE_NAME = `${CACHE_PREFIX}v5`;
+const NETWORK_TIMEOUT_MS = 4000;
 const ASSETS = [
   './',
   './index.html',
@@ -19,7 +20,14 @@ const ASSETS = [
   './utils.js',
   './manifest.json',
   './icon.svg',
+  './apple-touch-icon.png',
 ];
+
+function fetchWithTimeout(request, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timer));
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -39,8 +47,8 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Network-first for same-origin GET requests so online deploys appear right away,
-// with seamless fallback to the precached copy when offline.
+// Network-first with timeout for same-origin GET requests so online deploys appear right away,
+// with fast fallback to the precached copy on offline or flaky connections.
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') {
@@ -52,7 +60,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    fetch(request)
+    fetchWithTimeout(request, NETWORK_TIMEOUT_MS)
       .then((response) => {
         if (response && response.ok) {
           const copy = response.clone();

@@ -82,7 +82,7 @@ describe('suggest (async)', () => {
 describe('suggest regression & error cases', () => {
   it('returns helpful expected-character error hints on unparseable inputs', () => {
     const res1 = suggest('53!', false, false);
-    assert.match(res1.error, /Unexpected '!' \(expected a toss 0-9\/a-z or '\['\) at position 2\./);
+    assert.match(res1.error, /Unexpected '!' \(expected a toss 0-9\/a-z or '\['\) at position 3\./);
     const res2 = suggest('(3,4)', true, true); // odd throw in sync
     assert.match(res2.error, /expected an even toss/i);
     const res3 = suggest('[]', true, false); // empty multiplex

@@ -74,13 +74,13 @@ export function randomAsync(vanilla) {
   const cards = [];
   let len, max, max_multiplicity;
   if (vanilla) {
-    len = randInt(4, 15);
-    max = randInt(4, 15);
+    len = randInt(3, 6);
+    max = randInt(3, 6);
     max_multiplicity = 1;
   } else {
-    len = randInt(4, 9);
-    max = randInt(4, 9);
-    max_multiplicity = randInt(2, 6);
+    len = randInt(3, 5);
+    max = randInt(3, 5);
+    max_multiplicity = randInt(2, 3);
   }
   for (let i = 0; i < len; i++) {
     cards.push(randomCard(1, max + 1, max_multiplicity));
@@ -92,13 +92,13 @@ export function randomSync(vanilla) {
   const cards = [];
   let len, max, max_multiplicity;
   if (vanilla) {
-    len = randInt(2, 8);
-    max = randInt(4, 15);
+    len = randInt(2, 4);
+    max = randInt(3, 6);
     max_multiplicity = 1;
   } else {
-    len = randInt(2, 4);
-    max = randInt(4, 9);
-    max_multiplicity = randInt(2, 6);
+    len = randInt(2, 3);
+    max = randInt(3, 5);
+    max_multiplicity = randInt(2, 3);
   }
   for (let i = 0; i < len; i++) {
     const right_card = randomCard(1, max + 1, max_multiplicity);

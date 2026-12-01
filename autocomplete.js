@@ -28,7 +28,7 @@ export function createAutocomplete(container, { placeholder = '', onChange = () 
   let currentSuggestion = '';
 
   function syncHint() {
-    if (currentSuggestion && currentSuggestion.startsWith(input.value)) {
+    if (input.value && currentSuggestion && currentSuggestion.startsWith(input.value)) {
       hint.value = currentSuggestion;
     } else {
       hint.value = '';
@@ -37,10 +37,10 @@ export function createAutocomplete(container, { placeholder = '', onChange = () 
   }
 
   function acceptSuggestion() {
-    if (!hint.value || hint.value === input.value) {
+    if (!currentSuggestion || currentSuggestion === input.value) {
       return false;
     }
-    input.value = hint.value;
+    input.value = currentSuggestion;
     syncHint();
     onChange(input.value);
     return true;
@@ -87,7 +87,10 @@ export function createAutocomplete(container, { placeholder = '', onChange = () 
       syncHint();
     },
     getSuggestion() {
-      return hint.value || input.value;
+      return currentSuggestion || input.value;
+    },
+    accept() {
+      return acceptSuggestion();
     },
     focus() {
       input.focus();

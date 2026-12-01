@@ -222,6 +222,16 @@ describe('mhn.js match-input suggestUnified', () => {
       assert.ok(!r.suffix.includes('*'));
       assert.equal(isValidMhn(parseMixed('(4,2x)!' + r.suffix)), true);
     }
+
+    // Mixed extraSteps should populate new suffix beats with non-zero throws instead of runs of '0's
+    const s1 = suggestUnified('4x', false, 1);
+    const s3 = suggestUnified('4x', false, 3);
+    assert.equal(s1.error, undefined);
+    assert.equal(s3.error, undefined);
+    assert.ok(!s1.suffix.includes('00'), `Expected non-zero suffix beats for 4x (+1), got "${s1.suffix}"`);
+    assert.ok(!s3.suffix.includes('00'), `Expected non-zero suffix beats for 4x (+3), got "${s3.suffix}"`);
+    assert.equal(isValidMhn(parseMixed('4x' + s1.suffix)), true);
+    assert.equal(isValidMhn(parseMixed('4x' + s3.suffix)), true);
   });
 
   it('explains when multiplex mode is needed in mixed mode and handles trailing spaces / 0x cleanly', () => {

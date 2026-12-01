@@ -1,5 +1,5 @@
 import { printSiteswap } from './suggest.js';
-import { suggestUnified, fromLegacySiteswap } from './mhn.js';
+import { suggestUnified, fromLegacySiteswap, parseMixed, isValidMhn } from './mhn.js';
 import { randomSiteswap } from './random_siteswap.js';
 import { decomposeMhnOrbits } from './orbits.js';
 import {
@@ -35,18 +35,20 @@ async function copyToClipboard() {
     return;
   }
   const text = currentPattern;
+  let copied = false;
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text);
+      copied = true;
     } else {
-      fallbackCopy(text);
+      copied = fallbackCopy(text);
     }
   } catch {
-    fallbackCopy(text);
+    copied = fallbackCopy(text);
   }
 
   const button = document.getElementById('copy');
-  button.textContent = 'Copied!';
+  button.textContent = copied ? 'Copied!' : 'Copy failed';
   if (copyResetTimer !== null) {
     clearTimeout(copyResetTimer);
   }
@@ -66,7 +68,12 @@ function fallbackCopy(text) {
   const sel = document.getSelection();
   const prevRange = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
   el.select();
-  document.execCommand('copy');
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
   document.body.removeChild(el);
   if (sel) {
     sel.removeAllRanges();
@@ -74,6 +81,7 @@ function fallbackCopy(text) {
       sel.addRange(prevRange);
     }
   }
+  return ok;
 }
 
 function showError(message) {
@@ -88,6 +96,38 @@ function hideError() {
   const errorText = document.getElementById('error-text');
   errorText.textContent = '';
   errorBox.classList.add('is-empty');
+}
+
+function updateCompletionBar(prefix, fullPattern, stale = false) {
+  const bar = document.getElementById('completion-bar');
+  const prefixEl = document.getElementById('completion-prefix');
+  const suffixEl = document.getElementById('completion-suffix');
+  const badge = document.getElementById('completion-badge');
+  if (!bar) {
+    return;
+  }
+
+  if (stale || !fullPattern) {
+    prefixEl.textContent = prefix || '';
+    suffixEl.textContent = '';
+    badge.hidden = true;
+    bar.disabled = true;
+    return;
+  }
+
+  const hasSuffix = fullPattern.length > prefix.length && fullPattern.startsWith(prefix);
+  if (hasSuffix) {
+    prefixEl.textContent = prefix;
+    suffixEl.textContent = fullPattern.slice(prefix.length);
+    badge.textContent = prefix ? 'Accept' : 'Use';
+    badge.hidden = false;
+    bar.disabled = false;
+  } else {
+    prefixEl.textContent = fullPattern;
+    suffixEl.textContent = '';
+    badge.hidden = true;
+    bar.disabled = true;
+  }
 }
 
 function setStaleState(stale) {
@@ -134,13 +174,25 @@ function updateStepperUI(hasPrefix, addedBeats = 0, hasError = false, lockedBySt
   label.title = hasError ? '' : (lockedByStar ? "Pattern ends with '*'" : `Added ${addedBeats} beat${addedBeats === 1 ? '' : 's'}`);
 }
 
-function syncUrlPrefix(prefix) {
+function syncUrlState(prefix, modeKey, fullPattern) {
   try {
     const url = new URL(window.location.href);
     if (prefix) {
       url.searchParams.set('prefix', prefix);
+      if (modeKey === 'vanilla') {
+        url.searchParams.set('mode', 'vanilla');
+      } else {
+        url.searchParams.delete('mode');
+      }
+      if (fullPattern && fullPattern !== prefix) {
+        url.searchParams.set('pattern', fullPattern);
+      } else {
+        url.searchParams.delete('pattern');
+      }
     } else {
       url.searchParams.delete('prefix');
+      url.searchParams.delete('mode');
+      url.searchParams.delete('pattern');
     }
     const next = url.pathname + url.search + url.hash;
     const cur = window.location.pathname + window.location.search + window.location.hash;
@@ -270,9 +322,29 @@ function renderStarredList() {
   }
 }
 
-function updateSuggestion(prefix, { forceRefresh = false, rollbackStepsTo = null } = {}) {
-  syncUrlPrefix(prefix);
+function applyPattern(prefix, fullPattern, mhn, modeKey, addedBeats) {
+  const decomposed = decomposeMhnOrbits(mhn);
+  currentPattern = fullPattern;
+  currentMhn = mhn;
+  currentDecomposed = decomposed;
+  currentSuggestionMode = modeKey;
+  lastPrefix = prefix;
+  lastAddedBeats = addedBeats;
 
+  suggestbox.setSuggestion(fullPattern);
+  updateCompletionBar(prefix, fullPattern, false);
+  hideError();
+  setStaleState(false);
+  updateStepperUI(Boolean(prefix), addedBeats, false, Boolean(mhn.switchRepeat));
+  syncUrlState(prefix, modeKey, fullPattern);
+
+  const colorByOrbit = document.getElementById('by_orbit').checked;
+  setMhn(mhn, colorByOrbit, decomposed);
+  renderCurrentOrbitGraph();
+  renderCurrentTransitions();
+}
+
+function updateSuggestion(prefix, { forceRefresh = false, rollbackStepsTo = null } = {}) {
   const vanilla = document.getElementById('vanilla').checked;
   const modeKey = vanilla ? 'vanilla' : 'multiplex';
 
@@ -290,9 +362,11 @@ function updateSuggestion(prefix, { forceRefresh = false, rollbackStepsTo = null
   ) {
     lastPrefix = prefix;
     suggestbox.setSuggestion(currentPattern);
+    updateCompletionBar(prefix, currentPattern, false);
     hideError();
     setStaleState(false);
     updateStepperUI(true, lastAddedBeats, false, Boolean(currentMhn.switchRepeat));
+    syncUrlState(prefix, modeKey, currentPattern);
     return;
   }
 
@@ -317,9 +391,11 @@ function updateSuggestion(prefix, { forceRefresh = false, rollbackStepsTo = null
       }
       lastPrefix = '';
       suggestbox.setSuggestion('');
+      updateCompletionBar(prefix, '', true);
       showError(result.error);
       setStaleState(true);
       updateStepperUI(true, 0, true);
+      syncUrlState(prefix, modeKey, '');
       return;
     }
     suffix = result.suffix;
@@ -327,36 +403,27 @@ function updateSuggestion(prefix, { forceRefresh = false, rollbackStepsTo = null
     addedBeats = result.addedBeats;
   }
 
-  const fullPattern = prefix + suffix;
-  const decomposed = decomposeMhnOrbits(mhn);
-  currentPattern = fullPattern;
-  currentMhn = mhn;
-  currentDecomposed = decomposed;
-  currentSuggestionMode = modeKey;
-  lastPrefix = prefix;
-  lastAddedBeats = addedBeats;
-
-  suggestbox.setSuggestion(fullPattern);
-  hideError();
-  setStaleState(false);
-  updateStepperUI(Boolean(prefix), addedBeats, false, Boolean(mhn.switchRepeat));
-
-  const colorByOrbit = document.getElementById('by_orbit').checked;
-  setMhn(mhn, colorByOrbit, decomposed);
-  renderCurrentOrbitGraph();
-  renderCurrentTransitions();
+  applyPattern(prefix, prefix + suffix, mhn, modeKey, addedBeats);
 }
 
 function initApp() {
   store = createPatternStore();
 
   suggestbox = createAutocomplete(document.getElementById('input'), {
+    placeholder: 'Type a siteswap (Tab or Enter to accept)',
     onChange: (txt) => {
       extraSuffixSteps = 0;
       updateSuggestion(txt);
     },
   });
   suggestbox.focus();
+
+  document.getElementById('completion-bar').addEventListener('click', () => {
+    if (!hasInputError) {
+      suggestbox.accept();
+      suggestbox.focus();
+    }
+  });
 
   for (const radio of document.querySelectorAll('input[name="options"]')) {
     radio.addEventListener('change', () => {
@@ -421,11 +488,31 @@ function initApp() {
   renderStarredList();
 
   const urlParams = new URLSearchParams(window.location.search);
+  const urlMode = urlParams.get('mode');
+  if (urlMode === 'vanilla') {
+    document.getElementById('vanilla').checked = true;
+  } else if (urlMode === 'multiplex') {
+    document.getElementById('multiplex').checked = true;
+  }
+
   const initialPrefix = urlParams.get('prefix') || '';
+  const initialPattern = urlParams.get('pattern') || '';
   if (initialPrefix) {
     suggestbox.setText(initialPrefix);
   }
-  updateSuggestion(initialPrefix);
+
+  const modeKey = document.getElementById('vanilla').checked ? 'vanilla' : 'multiplex';
+  let loadedExactUrlPattern = false;
+  if (initialPattern && initialPattern.startsWith(initialPrefix)) {
+    const parsedUrl = parseMixed(initialPattern);
+    if (parsedUrl.error === undefined && isValidMhn(parsedUrl)) {
+      applyPattern(initialPrefix, initialPattern, parsedUrl, modeKey, 0);
+      loadedExactUrlPattern = true;
+    }
+  }
+  if (!loadedExactUrlPattern) {
+    updateSuggestion(initialPrefix);
+  }
 
   startAnimation(document.getElementById('canvas'));
 

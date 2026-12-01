@@ -358,7 +358,7 @@ function parseSiteswap(str, is_sync) {
   for (let i = 0; i < str.length; i++) {
     parse_funs[prefix.parse_state](prefix, str[i]);
     if (prefix.error !== undefined) {
-      prefix.error += " at position " + i + ".";
+      prefix.error += " at position " + (i + 1) + ".";
       break;
     }
   }

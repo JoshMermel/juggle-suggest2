@@ -4,14 +4,12 @@ import {
   THROW_X,
   CATCH_X,
   DWELL,
-  buildHandSchedule,
   buildHandScheduleFromMhn,
   getHandPosition,
   solveTwoBoneIK3D,
   computeJugglerPose,
 } from '../juggler.js';
-import { parseSiteswap } from '../suggest.js';
-import { splitOrbits, decomposeMhnOrbits, Pos } from '../orbits.js';
+import { decomposeMhnOrbits, Pos } from '../orbits.js';
 import { parseMixed } from '../mhn.js';
 import { Ball, computeSceneMetrics, worldToScreen } from '../anim.js';
 
@@ -78,10 +76,10 @@ describe('solveTwoBoneIK3D', () => {
 
 describe('hand schedules and trajectories', () => {
   it('matches ball positions during dwell for async pattern 531', () => {
-    const siteswap = parseSiteswap('531', false).siteswap;
-    const schedule = buildHandSchedule(siteswap, false);
-    const orbits = splitOrbits(siteswap, false);
-    const balls = orbits.map(o => new Ball(o, false));
+    const mhn = parseMixed('531');
+    const schedule = buildHandScheduleFromMhn(mhn);
+    const { orbits } = decomposeMhnOrbits(mhn);
+    const balls = orbits.map(o => new Ball(o));
 
     let checkedDwells = 0;
     for (let t = 0; t < 12; t += 0.05) {
@@ -89,8 +87,8 @@ describe('hand schedules and trajectories', () => {
       const rightPos = getHandPosition(schedule.right, schedule.cycleLength, false, t);
 
       for (const ball of balls) {
-        ball.updatePosition(t);
-        const pos = Pos(ball.orbit, t, false);
+        ball.updatePosition(t, schedule);
+        const pos = Pos(ball.orbit, t);
         if (pos.time + DWELL >= pos.toss) {
           const hand = pos.catch_lhs ? leftPos : rightPos;
           assert.ok(Math.abs(hand.x - ball.x) < 1e-6, `x mismatch at t=${t}: hand=${hand.x}, ball=${ball.x}`);
@@ -103,33 +101,65 @@ describe('hand schedules and trajectories', () => {
   });
 
   it('matches ball positions during dwell for sync pattern (4,2x)(2x,4)', () => {
-    const siteswap = parseSiteswap('(4,2x)(2x,4)', true).siteswap;
-    const schedule = buildHandSchedule(siteswap, true);
-    const orbits = splitOrbits(siteswap, true);
-    const balls = orbits.map(o => new Ball(o, true));
+    const mhn = parseMixed('(4,2x)(2x,4)');
+    const schedule = buildHandScheduleFromMhn(mhn);
+    const { orbits } = decomposeMhnOrbits(mhn);
+    const balls = orbits.map(o => new Ball(o));
 
     let checkedDwells = 0;
+    let checkedCrossing2xAir = 0;
     for (let t = 0; t < 8; t += 0.05) {
       const leftPos = getHandPosition(schedule.left, schedule.cycleLength, true, t);
       const rightPos = getHandPosition(schedule.right, schedule.cycleLength, false, t);
 
       for (const ball of balls) {
-        ball.updatePosition(t);
-        const pos = Pos(ball.orbit, t, true);
+        ball.updatePosition(t, schedule);
+        const pos = Pos(ball.orbit, t);
         if (pos.time + DWELL >= pos.toss) {
           const hand = pos.catch_lhs ? leftPos : rightPos;
           assert.ok(Math.abs(hand.x - ball.x) < 1e-6, `sync x mismatch at t=${t}`);
           assert.ok(Math.abs(hand.y - ball.y) < 1e-6, `sync y mismatch at t=${t}`);
           checkedDwells++;
+        } else if (pos.toss === 2 && pos.toss_lhs !== pos.catch_lhs && ball.y > 0.5) {
+          checkedCrossing2xAir++;
         }
       }
     }
     assert.ok(checkedDwells > 50);
+    assert.ok(checkedCrossing2xAir > 5, 'Expected crossing 2x to still fly through the air');
+  });
+
+  it('animates same-hand 2 as a held ball locked to the hand (423 and (4,2))', () => {
+    for (const pat of ['423', '(4,2)', '2']) {
+      const mhn = parseMixed(pat);
+      const schedule = buildHandScheduleFromMhn(mhn);
+      const { orbits } = decomposeMhnOrbits(mhn);
+      const balls = orbits.map(o => new Ball(o));
+
+      let checkedHolds = 0;
+      for (let t = 0; t < 8; t += 0.05) {
+        for (const ball of balls) {
+          ball.updatePosition(t, schedule);
+          const pos = Pos(ball.orbit, t);
+          if (pos.toss === 2 && pos.toss_lhs === pos.catch_lhs) {
+            const events = pos.toss_lhs ? schedule.left : schedule.right;
+            const hand = getHandPosition(events, schedule.cycleLength, pos.toss_lhs, t);
+            assert.ok(Math.abs(hand.x - ball.x) < 1e-6);
+            assert.ok(Math.abs(hand.y - ball.y) < 1e-6);
+            checkedHolds++;
+          }
+        }
+      }
+      assert.ok(checkedHolds > 20, `Expected held-2 frames for ${pat}`);
+    }
+    // Pure hold '2' should leave both hands idle (calmly resting)
+    const hold2Sched = buildHandScheduleFromMhn(parseMixed('2'));
+    assert.equal(hold2Sched.left.length, 0);
+    assert.equal(hold2Sched.right.length, 0);
   });
 
   it('keeps hand trajectory continuous across throw and catch boundaries', () => {
-    const siteswap = parseSiteswap('531', false).siteswap;
-    const schedule = buildHandSchedule(siteswap, false);
+    const schedule = buildHandScheduleFromMhn(parseMixed('531'));
 
     let prev = getHandPosition(schedule.left, schedule.cycleLength, true, 0);
     for (let t = 0.01; t <= 12; t += 0.01) {
@@ -141,23 +171,23 @@ describe('hand schedules and trajectories', () => {
   });
 
   it('rests idle hands cleanly on empty beats like 0 and (4,0)', () => {
-    const zeroSched = buildHandSchedule(parseSiteswap('0', false).siteswap, false);
+    const zeroSched = buildHandScheduleFromMhn(parseMixed('0'));
     const leftIdle = getHandPosition(zeroSched.left, zeroSched.cycleLength, true, 3.2);
     assert.equal(leftIdle.phase, 'idle');
     assert.equal(leftIdle.x, (THROW_X[true] + CATCH_X[true]) / 2);
     assert.equal(leftIdle.y, 0);
 
-    const oneHandSched = buildHandSchedule(parseSiteswap('(4,0)', true).siteswap, true);
+    const oneHandSched = buildHandScheduleFromMhn(parseMixed('(4,0)'));
     assert.equal(oneHandSched.left.length, 1);
     assert.equal(oneHandSched.right.length, 0);
     assert.equal(getHandPosition(oneHandSched.right, oneHandSched.cycleLength, false, 1.0).phase, 'idle');
   });
 
   it('holds steady at CATCH_X during stacked multiplexes and matches dwell', () => {
-    const siteswap = parseSiteswap('([44],2x)(2x,[44])', true).siteswap;
-    const schedule = buildHandSchedule(siteswap, true);
-    const orbits = splitOrbits(siteswap, true);
-    const balls = orbits.map(o => new Ball(o, true));
+    const mhn = parseMixed('([44],2x)(2x,[44])');
+    const schedule = buildHandScheduleFromMhn(mhn);
+    const { orbits } = decomposeMhnOrbits(mhn);
+    const balls = orbits.map(o => new Ball(o));
 
     let checkedHolds = 0;
     let checkedDwells = 0;
@@ -166,8 +196,8 @@ describe('hand schedules and trajectories', () => {
       const rightPos = getHandPosition(schedule.right, schedule.cycleLength, false, t);
 
       for (const ball of balls) {
-        ball.updatePosition(t);
-        const pos = Pos(ball.orbit, t, true);
+        ball.updatePosition(t, schedule);
+        const pos = Pos(ball.orbit, t);
         const hand = pos.catch_lhs ? leftPos : rightPos;
         if (pos.time + DWELL >= pos.toss) {
           assert.ok(Math.abs(hand.x - ball.x) < 1e-6);
@@ -264,9 +294,9 @@ describe('hand schedules and trajectories', () => {
       for (let step = 0; step < 300; step++) {
         const t = step * 0.05;
         for (const ball of balls) {
-          const pos = Pos(ball.orbit, t, false);
+          const pos = Pos(ball.orbit, t);
           if (pos.time + DWELL >= pos.toss) {
-            ball.updatePosition(t);
+            ball.updatePosition(t, schedule);
             const events = pos.catch_lhs ? schedule.left : schedule.right;
             const hand = getHandPosition(events, schedule.cycleLength, pos.catch_lhs, t);
             assert.ok(

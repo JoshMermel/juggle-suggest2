@@ -1,10 +1,9 @@
-import { maxThrow, maxThrowMhn, decomposeOrbits, decomposeMhnOrbits, Pos } from './orbits.js';
+import { maxThrowMhn, decomposeMhnOrbits, Pos } from './orbits.js';
 import {
   THROW_X,
   CATCH_X,
   DWELL,
   DWELL_DISTANCE,
-  buildHandSchedule,
   buildHandScheduleFromMhn,
   getHandPosition,
   computeJugglerPose,
@@ -72,17 +71,28 @@ export function worldToScreen(wx, wy, metrics, { useHandScale = false } = {}) {
 }
 
 export class Ball {
-  constructor(orbit, is_sync) {
+  constructor(orbit) {
     this.orbit = orbit;
-    this.is_sync = is_sync;
     this.x = 0;
     this.y = 0;
+    this.inHand = false;
     this.color = '#000000';
   }
 
-  updatePosition(keyframe_count) {
-    const pos = Pos(this.orbit, keyframe_count, this.is_sync);
+  updatePosition(keyframe_count, schedule = hand_schedule) {
+    const pos = Pos(this.orbit, keyframe_count);
 
+    // Same-hand '2' is animated as a held ball riding locked in the hand (while crossing '2x' is thrown).
+    if (pos.toss === 2 && pos.toss_lhs === pos.catch_lhs) {
+      const events = pos.toss_lhs ? schedule.left : schedule.right;
+      const hand = getHandPosition(events, schedule.cycleLength, pos.toss_lhs, keyframe_count);
+      this.x = hand.x;
+      this.y = hand.y;
+      this.inHand = true;
+      return;
+    }
+
+    this.inHand = false;
     let source_x, dest_x, peak_y, progress, duration;
 
     if (pos.time + pos.hold + DWELL < pos.toss) {
@@ -96,6 +106,7 @@ export class Ball {
       // Staggered hold at the catch point for stacked multiplex throws.
       this.x = CATCH_X[pos.catch_lhs];
       this.y = 0;
+      this.inHand = true;
       return;
     } else {
       // Dwell from catch position to throw position.
@@ -105,6 +116,7 @@ export class Ball {
       dest_x = THROW_X[pos.catch_lhs];
       // Make dwell dip smaller for low throws.
       peak_y = -1 * Math.min(DWELL_DISTANCE, DWELL_DISTANCE * pos.max_landing_with / 10);
+      this.inHand = true;
     }
 
     const u = progress / duration;
@@ -113,7 +125,9 @@ export class Ball {
   }
 
   drawSelf(ctx, metrics) {
-    const { x: render_x, y: render_y } = worldToScreen(this.x, this.y, metrics);
+    const { x: render_x, y: render_y } = worldToScreen(this.x, this.y, metrics, {
+      useHandScale: this.inHand,
+    });
 
     ctx.fillStyle = this.color;
     ctx.beginPath();
@@ -301,25 +315,12 @@ export function startAnimation(canvas) {
   raf_id = window.requestAnimationFrame(draw);
 }
 
-export function setSiteswap(siteswap, color_by_orbit, is_sync, decomposed = null) {
-  max_throw = maxThrow(siteswap, is_sync);
-  refreshSceneMetrics();
-  hand_schedule = buildHandSchedule(siteswap, is_sync);
-  const { orbits } = decomposed || decomposeOrbits(siteswap, is_sync);
-  balls = orbits.map(orbit => new Ball(orbit, is_sync));
-  if (color_by_orbit) {
-    recolorByOrbit();
-  } else {
-    recolorRandomly();
-  }
-}
-
 export function setMhn(mhn, color_by_orbit, decomposed = null) {
   max_throw = maxThrowMhn(mhn);
   refreshSceneMetrics();
   hand_schedule = buildHandScheduleFromMhn(mhn);
   const { orbits } = decomposed || decomposeMhnOrbits(mhn);
-  balls = orbits.map(orbit => new Ball(orbit, false));
+  balls = orbits.map(orbit => new Ball(orbit));
   if (color_by_orbit) {
     recolorByOrbit();
   } else {
@@ -327,9 +328,9 @@ export function setMhn(mhn, color_by_orbit, decomposed = null) {
   }
 }
 
-function assignOrbitColors() {
+function assignOrbitColors({ randomize = false } = {}) {
   const uniqueOrbitIds = [...new Set(balls.map(b => b.orbit.id))];
-  const orbitPalette = pickDistinctColors(uniqueOrbitIds.length, { randomize: true });
+  const orbitPalette = pickDistinctColors(uniqueOrbitIds.length, { randomize });
   orbit_colors = new Map();
   uniqueOrbitIds.forEach((oid, idx) => {
     orbit_colors.set(oid, orbitPalette[idx]);
@@ -337,7 +338,7 @@ function assignOrbitColors() {
 }
 
 export function recolorRandomly() {
-  assignOrbitColors();
+  assignOrbitColors({ randomize: false });
   const ballColors = pickDistinctColors(balls.length, { randomize: true });
   for (let i = 0; i < balls.length; i++) {
     balls[i].color = ballColors[i];
@@ -345,7 +346,7 @@ export function recolorRandomly() {
 }
 
 export function recolorByOrbit() {
-  assignOrbitColors();
+  assignOrbitColors({ randomize: false });
   for (const ball of balls) {
     ball.color = orbit_colors.get(ball.orbit.id);
   }
@@ -362,13 +363,10 @@ function draw(timestamp) {
   keyframe_count += delta * pace / 16;
 
   ctx.clearRect(0, 0, logical_width, logical_height);
-
   drawJuggler(ctx, keyframe_count, cached_metrics);
-
   for (const ball of balls) {
-    ball.updatePosition(keyframe_count);
+    ball.updatePosition(keyframe_count, hand_schedule);
     ball.drawSelf(ctx, cached_metrics);
   }
-
   raf_id = window.requestAnimationFrame(draw);
 }

@@ -90,7 +90,7 @@ const CLOSED_STATES = new Set([
 ]);
 
 function unexpected(ch, pos, expected) {
-  return `Unexpected '${ch}' (expected ${expected}) at position ${pos}.`;
+  return `Unexpected '${ch}' (expected ${expected}) at position ${pos + 1}.`;
 }
 
 // Parses a JugglingLab solo siteswap (or prefix) into an MHN structure:
@@ -260,7 +260,7 @@ export function parseMixed(str) {
           const list = s.cells[s.openHand][s.openBeat];
           const last = list[list.length - 1];
           if (last.value === 0) {
-            s.error = `Cannot apply crossing 'x' to '0' at position ${i} (add a space before 'x' for throw 33).`;
+            s.error = `Cannot apply crossing 'x' to '0' at position ${i + 1} (add a space before 'x' for throw 33).`;
           } else {
             last.crosses = true;
             s.hasMixed = true;
@@ -294,7 +294,7 @@ export function parseMixed(str) {
           const list = s.cells[s.openHand][s.openBeat];
           const last = list[list.length - 1];
           if (last.value === 0) {
-            s.error = `Cannot apply crossing 'x' to '0' at position ${i} (add a space before 'x' for throw 33).`;
+            s.error = `Cannot apply crossing 'x' to '0' at position ${i + 1} (add a space before 'x' for throw 33).`;
           } else {
             last.crosses = true;
             s.hasMixed = true;
@@ -978,64 +978,85 @@ function solveMixedFromParsed(parsed, input, allowMultiplex, extraSteps = 0) {
     goal[parsed.pendingHand][parsed.period] = Math.max(1, goal[parsed.pendingHand][parsed.period]);
   }
 
-  // If a new suffix beat has no catches on either hand yet, leave it empty (0 or absorbed)
-  // unless we have zero throws anywhere and need to fill an open construct.
-  const have = [];
-  const need = [];
-  for (let h = 0; h < 2; h++) {
-    for (let t = 0; t < totalPeriod; t++) {
-      const curUp = t < parsed.period ? ups[h][t] : 0;
-      for (let k = 0; k < goal[h][t] - curUp; k++) {
-        have.push({ hand: h, beat: t });
-      }
-      for (let k = 0; k < goal[h][t] - foundDowns[h][t]; k++) {
-        need.push({ hand: h, beat: t });
+  // When stepping to longer suffixes (extraSteps > 0), populate empty new suffix beats with a
+  // natural alternating-hand throw instead of padding with runs of '0's.
+  const buildGoalPairs = (fillEmptyBeats) => {
+    const g = [goal[0].slice(), goal[1].slice()];
+    if (fillEmptyBeats) {
+      for (let t = parsed.period; t < totalPeriod; t++) {
+        if (g[LEFT][t] === 0 && g[RIGHT][t] === 0) {
+          const expectedHand = ((t % 2 === 0) === parsed.leftOnEven) ? LEFT : RIGHT;
+          g[expectedHand][t] = 1;
+        }
       }
     }
-  }
-
-  const buildAdded = (pairedNeed) => {
-    const added = [
-      Array.from({ length: totalPeriod }, () => []),
-      Array.from({ length: totalPeriod }, () => []),
-    ];
-    for (let i = 0; i < have.length; i++) {
-      const src = have[i];
-      const dst = pairedNeed[i];
-      let v = mod(dst.beat - src.beat, totalPeriod);
-      if (v === 0) {
-        v = totalPeriod;
-      }
-      if (v <= 0 || v > MAX_TOSS) {
-        return null;
-      }
-      const wraps = Math.floor((src.beat + v) / totalPeriod);
-      let naturalDest = (v % 2 === 0) ? src.hand : (1 - src.hand);
-      if (implicitSr && wraps % 2 === 1) {
-        naturalDest = 1 - naturalDest;
-      }
-      const crosses = naturalDest !== dst.hand;
-      added[src.hand][src.beat].push({ value: v, crosses });
-    }
+    const have = [];
+    const need = [];
     for (let h = 0; h < 2; h++) {
       for (let t = 0; t < totalPeriod; t++) {
-        added[h][t].sort((a, b) => a.value - b.value || (a.crosses ? 1 : 0) - (b.crosses ? 1 : 0));
+        const curUp = t < parsed.period ? ups[h][t] : 0;
+        for (let k = 0; k < g[h][t] - curUp; k++) {
+          have.push({ hand: h, beat: t });
+        }
+        for (let k = 0; k < g[h][t] - foundDowns[h][t]; k++) {
+          need.push({ hand: h, beat: t });
+        }
+      }
+    }
+    return { have, need };
+  };
+
+  const solveWithFill = (fillEmptyBeats) => {
+    const { have, need } = buildGoalPairs(fillEmptyBeats);
+    const buildAdded = (pairedNeed) => {
+      const added = [
+        Array.from({ length: totalPeriod }, () => []),
+        Array.from({ length: totalPeriod }, () => []),
+      ];
+      for (let i = 0; i < have.length; i++) {
+        const src = have[i];
+        const dst = pairedNeed[i];
+        let v = mod(dst.beat - src.beat, totalPeriod);
+        if (v === 0) {
+          v = totalPeriod;
+        }
+        if (v <= 0 || v > MAX_TOSS) {
+          return null;
+        }
+        const wraps = Math.floor((src.beat + v) / totalPeriod);
+        let naturalDest = (v % 2 === 0) ? src.hand : (1 - src.hand);
+        if (implicitSr && wraps % 2 === 1) {
+          naturalDest = 1 - naturalDest;
+        }
+        const crosses = naturalDest !== dst.hand;
+        added[src.hand][src.beat].push({ value: v, crosses });
+      }
+      for (let h = 0; h < 2; h++) {
+        for (let t = 0; t < totalPeriod; t++) {
+          added[h][t].sort((a, b) => a.value - b.value || (a.crosses ? 1 : 0) - (b.crosses ? 1 : 0));
+        }
+      }
+      return added;
+    };
+
+    let added = buildAdded(shuffled(need));
+    if (!added) {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        added = buildAdded(attempt === 0 ? need : shuffled(need));
+        if (added) {
+          break;
+        }
       }
     }
     return added;
   };
 
-  let added = buildAdded(shuffled(need));
+  let added = stepsWanted > 0 ? solveWithFill(true) : null;
   if (!added) {
-    for (let attempt = 0; attempt < 10; attempt++) {
-      added = buildAdded(attempt === 0 ? need : shuffled(need));
-      if (added) {
-        break;
-      }
-    }
-    if (!added) {
-      return { error: `Suffix requires a throw higher than 'z' (35) for '${input}'.` };
-    }
+    added = solveWithFill(false);
+  }
+  if (!added) {
+    return { error: `Suffix requires a throw higher than 'z' (35) for '${input}'.` };
   }
 
   const suffix = buildMixedSuffix(parsed, added, totalPeriod);

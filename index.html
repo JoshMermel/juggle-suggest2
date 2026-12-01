@@ -5,8 +5,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#222222">
+  <meta name="description" content="Interactive siteswap autocomplete, orbit graph visualizer, ground-state transition finder, and 3D-IK juggling animator.">
+  <meta property="og:title" content="Juggle Suggest 2">
+  <meta property="og:description" content="Type any siteswap prefix (async, sync, multiplex, or mixed) to autocomplete, animate, and inspect orbits and transitions.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://joshmermelstein.com/juggle-suggest2/">
+  <meta property="og:image" content="https://joshmermelstein.com/juggle-suggest2/screenshot.png">
   <title>Juggle Suggest 2</title>
   <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
   <link rel="manifest" href="manifest.json">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -14,12 +21,19 @@
 <body>
   <main class="page">
     <div class="layout">
-      <section class="column controls-column" aria-label="Siteswap controls">
+      <section class="column top-controls" aria-label="Siteswap input">
         <header class="title-block">
           <h1>Juggle Suggest 2</h1>
         </header>
 
         <div id="input"></div>
+
+        <button type="button" class="completion-bar" id="completion-bar" aria-label="Accept suggested completion">
+          <span class="completion-text">
+            <span class="completion-prefix" id="completion-prefix"></span><span class="completion-suffix" id="completion-suffix"></span>
+          </span>
+          <span class="completion-badge" id="completion-badge">Accept</span>
+        </button>
 
         <div class="alert-error is-empty" id="error" role="alert" aria-live="polite">
           <span id="error-text"></span>
@@ -30,7 +44,13 @@
           <button type="button" class="btn" id="copy">Copy</button>
           <button type="button" class="btn btn-star" id="star" aria-pressed="false" title="Star this pattern">&#9734; Star</button>
         </div>
+      </section>
 
+      <section class="column animator-column" aria-label="Siteswap animator">
+        <canvas id="canvas" width="350" height="600"></canvas>
+      </section>
+
+      <section class="column settings-column" aria-label="Siteswap settings">
         <div class="control-section">
           <div class="control-row">
             <span class="control-label">Suggestions</span>
@@ -61,11 +81,11 @@
             <fieldset class="toggle-group" id="color-toggle">
               <legend class="sr-only">Ball coloring</legend>
               <label class="toggle-option">
-                <input type="radio" name="colors" id="by_orbit" value="by_orbit">
+                <input type="radio" name="colors" id="by_orbit" value="by_orbit" checked>
                 <span>By orbit</span>
               </label>
               <label class="toggle-option">
-                <input type="radio" name="colors" id="random" value="random" checked>
+                <input type="radio" name="colors" id="random" value="random">
                 <span>Random</span>
               </label>
             </fieldset>
@@ -81,10 +101,6 @@
             <input id="animation_speed" type="range" min="1" max="40" step="1" value="10">
           </div>
         </div>
-      </section>
-
-      <section class="column animator-column" aria-label="Siteswap animator">
-        <canvas id="canvas" width="350" height="600"></canvas>
       </section>
 
       <section class="column orbits-column" aria-label="Orbits and saved patterns">
