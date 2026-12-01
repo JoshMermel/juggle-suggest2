@@ -79,26 +79,56 @@ describe('orbits_graph (circular)', () => {
     assert.ok(handModel.nodes.some(n => n.label === 'L3'));
     assert.equal(handModel.arcs.length, 3);
 
-    // Long sync+multiplex and long async patterns stay bounded (viewBox <= 360px, SVG scales to container)
-    // and never overlap adjacent node pills
-    for (const longPat of ['([6x4x],2x)(6,0)(0,4)(8x,[8x2x])', '753175317531531']) {
-      const m = buildOrbitGraphModelFromMhn(parseMixed(longPat));
-      assert.ok(m.width <= 360, `Expected width <= 360 for ${longPat}, got ${m.width}`);
-      assert.ok(m.height <= 360, `Expected height <= 360 for ${longPat}, got ${m.height}`);
-      for (const n of m.nodes) {
-        assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y));
-      }
+    // Long sync+multiplex, multi-self-loop, and long async patterns must have:
+    // - zero node overlaps
+    // - zero clipped nodes or arcs (all coordinates strictly within [0, width] x [0, height])
+    // - zero chords passing through unrelated intermediate nodes on the perimeter
+    const stressPatterns = [
+      '([6x4x],2x)(6,0)(0,4)(8x,[8x2x])',
+      '9753155',
+      '[444]0',
+      '531531531531',
+      '(4,2x)(2x,4)(4,2x)(2x,4)(4,2x)(2x,4)',
+      '[54][43]21[3456][12]2',
+      '(8,4x)(6x,2)(2,8)(4x,6x)(2,8)',
+      '([642],4x)(2x,[64])([88x],8x)(8x,4x)(c,4x)(4x,4)',
+    ];
+
+    for (const pat of stressPatterns) {
+      const m = buildOrbitGraphModelFromMhn(parseMixed(pat));
       for (let i = 0; i < m.nodes.length; i++) {
+        const a = m.nodes[i];
+        assert.ok(Number.isFinite(a.x) && Number.isFinite(a.y));
+        assert.ok(a.x - a.rx >= 0 && a.x + a.rx <= m.width, `Clipped node ${a.label} in ${pat}`);
+        assert.ok(a.y - a.ry >= 0 && a.y + a.ry <= m.height, `Clipped node ${a.label} in ${pat}`);
         for (let j = i + 1; j < m.nodes.length; j++) {
-          const a = m.nodes[i];
           const b = m.nodes[j];
-          const overlapsX = Math.abs(a.x - b.x) < a.rx + b.rx;
-          const overlapsY = Math.abs(a.y - b.y) < a.ry + b.ry;
-          assert.ok(!(overlapsX && overlapsY), `Node overlap in ${longPat}: ${a.label} and ${b.label}`);
+          const overlapsX = Math.abs(a.x - b.x) < a.rx + b.rx - 0.5;
+          const overlapsY = Math.abs(a.y - b.y) < a.ry + b.ry - 0.5;
+          assert.ok(!(overlapsX && overlapsY), `Node overlap in ${pat}: ${a.label} and ${b.label}`);
         }
       }
-      for (const a of m.arcs) {
-        assert.ok(!a.d.includes('NaN'), `NaN in path for ${longPat}: ${a.d}`);
+      for (const arc of m.arcs) {
+        assert.ok(!arc.d.includes('NaN'), `NaN in path for ${pat}: ${arc.d}`);
+        const nums = arc.d.match(/-?\d+(\.\d+)?/g).map(Number);
+        for (let k = 0; k < nums.length; k += 2) {
+          assert.ok(nums[k] >= 0 && nums[k] <= m.width, `Clipped arc x=${nums[k]} in ${pat}`);
+          assert.ok(nums[k + 1] >= 0 && nums[k + 1] <= m.height, `Clipped arc y=${nums[k + 1]} in ${pat}`);
+        }
+        if (arc.type === 'chord') {
+          const [sx, sy, qx, qy, ex, ey] = nums;
+          for (let s = 1; s <= 19; s++) {
+            const u = s / 20;
+            const px = (1 - u) * (1 - u) * sx + 2 * (1 - u) * u * qx + u * u * ex;
+            const py = (1 - u) * (1 - u) * sy + 2 * (1 - u) * u * qy + u * u * ey;
+            for (const n of m.nodes) {
+              if (n.index === arc.fromIdx || n.index === arc.toIdx) continue;
+              const dx = (px - n.x) / n.rx;
+              const dy = (py - n.y) / n.ry;
+              assert.ok(dx * dx + dy * dy >= 0.95, `Chord ${m.nodes[arc.fromIdx].label}->${m.nodes[arc.toIdx].label} hit ${n.label} in ${pat}`);
+            }
+          }
+        }
       }
     }
   });

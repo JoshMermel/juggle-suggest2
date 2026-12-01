@@ -107,27 +107,22 @@ function updateCompletionBar(prefix, fullPattern, stale = false) {
     return;
   }
 
-  if (stale || !fullPattern) {
-    prefixEl.textContent = prefix || '';
+  const hasSuffix = !stale && Boolean(fullPattern) && fullPattern.length > prefix.length && fullPattern.startsWith(prefix);
+  if (!hasSuffix) {
+    prefixEl.textContent = '';
     suffixEl.textContent = '';
     badge.hidden = true;
     bar.disabled = true;
+    bar.hidden = true;
     return;
   }
 
-  const hasSuffix = fullPattern.length > prefix.length && fullPattern.startsWith(prefix);
-  if (hasSuffix) {
-    prefixEl.textContent = prefix;
-    suffixEl.textContent = fullPattern.slice(prefix.length);
-    badge.textContent = prefix ? 'Accept' : 'Use';
-    badge.hidden = false;
-    bar.disabled = false;
-  } else {
-    prefixEl.textContent = fullPattern;
-    suffixEl.textContent = '';
-    badge.hidden = true;
-    bar.disabled = true;
-  }
+  prefixEl.textContent = prefix;
+  suffixEl.textContent = fullPattern.slice(prefix.length);
+  badge.textContent = prefix ? 'Accept' : 'Use';
+  badge.hidden = false;
+  bar.disabled = false;
+  bar.hidden = false;
 }
 
 function setStaleState(stale) {

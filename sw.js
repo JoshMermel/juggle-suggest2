@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'juggle-suggest2-';
-const CACHE_NAME = `${CACHE_PREFIX}v6`;
+const CACHE_NAME = `${CACHE_PREFIX}v7`;
 const NETWORK_TIMEOUT_MS = 4000;
 const ASSETS = [
   './',

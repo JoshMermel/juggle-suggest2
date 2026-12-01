@@ -187,105 +187,11 @@ export function buildOrbitGraphModelFromMhn(mhn, orbitColorMap = null, decompose
     };
   }
 
-  // Step 2: Compute adaptive ring geometry & node positions clockwise from 12 o'clock.
-  const fontSize = N > 18 ? 11 : (N > 12 ? 12 : 13.5);
-  const charW = fontSize * 0.62;
-  let maxNodeRx = 14;
-  for (const node of nodes) {
-    const w = Math.max(24, node.label.length * charW + 12);
-    node.rx = w / 2;
-    node.ry = fontSize * 0.92;
-    if (node.rx > maxNodeRx) {
-      maxNodeRx = node.rx;
-    }
-  }
-
-  // Build width-aware angular gaps between consecutive nodes so wide multiplex pills
-  // like [6x4x] never overlap neighboring nodes, while sync (L,R) pairs stay visibly grouped.
-  const syncLeftSet = new Set(syncPairs.map(p => p.leftIdx));
-  const weights = new Array(N);
-  for (let i = 0; i < N; i++) {
-    const cur = nodes[i];
-    const next = nodes[(i + 1) % N];
-    const pad = syncLeftSet.has(i) ? 14 : 24;
-    weights[i] = cur.rx + next.rx + pad;
-  }
-  const totalWeight = weights.reduce((a, b) => a + b, 0);
-
-  let width, height, cx, cy, ringRadius;
-  if (N === 1) {
-    width = 160;
-    height = 112;
-    cx = 80;
-    cy = 74;
-    ringRadius = 0;
-    nodes[0].angle = -Math.PI / 2;
-    nodes[0].x = cx;
-    nodes[0].y = cy;
-  } else {
-    // Size the ring directly from the true required circumference so every adjacent pair
-    // has breathing room; keep viewBox compact and let SVG scale cleanly within 320px.
-    const idealR = Math.max(N === 2 ? 54 : 66, totalWeight / (2 * Math.PI));
-    const outerPad = Math.max(maxNodeRx + 28, 44);
-    const size = Math.min(360, Math.round((idealR + outerPad) * 2));
-    ringRadius = Math.max(46, size / 2 - outerPad);
-
-    width = size;
-    height = N === 2 ? Math.min(size, 210) : size;
-    cx = width / 2;
-    cy = height / 2;
-
-    if (N === 2) {
-      // Place 2-node patterns horizontally (left & right) so chords arc cleanly above and below.
-      ringRadius = Math.max(ringRadius, (nodes[0].rx + nodes[1].rx + 28) / 2);
-      width = Math.max(width, Math.round((ringRadius + maxNodeRx + 30) * 2));
-      cx = width / 2;
-      nodes[0].angle = Math.PI;
-      nodes[1].angle = 0;
-      nodes[0].x = cx - ringRadius;
-      nodes[0].y = cy;
-      nodes[1].x = cx + ringRadius;
-      nodes[1].y = cy;
-    } else {
-      let cum = 0;
-      // Start at 12 o'clock (-pi/2); if beat 0 is a sync pair, center the pair near 12 o'clock.
-      const startAngle = (syncPairs.length > 0 && syncPairs[0].leftIdx === 0)
-        ? -Math.PI / 2 - (weights[0] / totalWeight) * Math.PI
-        : -Math.PI / 2;
-      for (let i = 0; i < N; i++) {
-        const angle = startAngle + (cum / totalWeight) * 2 * Math.PI;
-        nodes[i].angle = angle;
-        nodes[i].x = cx + ringRadius * Math.cos(angle);
-        nodes[i].y = cy + ringRadius * Math.sin(angle);
-        cum += weights[i];
-      }
-    }
-  }
-
-  // Step 3: Build subtle connecting arcs behind sync pairs (L, R).
-  const syncArcs = syncPairs.map((pair) => {
-    const a = nodes[pair.leftIdx];
-    const b = nodes[pair.rightIdx];
-    const midAngle = Math.atan2((a.y + b.y) / 2 - cy, (a.x + b.x) / 2 - cx);
-    const badgeR = ringRadius + Math.max(a.ry, b.ry) + 12;
-    return {
-      groupIdx: pair.groupIdx,
-      leftIdx: pair.leftIdx,
-      rightIdx: pair.rightIdx,
-      x1: a.x,
-      y1: a.y,
-      x2: b.x,
-      y2: b.y,
-      hasBang: pair.hasBang,
-      bangX: cx + badgeR * Math.cos(midAngle),
-      bangY: cy + badgeR * Math.sin(midAngle),
-    };
-  });
-
-  // Step 4: Collect directed edges and group parallel / anti-parallel edges for clean separation.
+  // Step 2: Pre-collect directed edges so we know max self-loop depth before sizing the viewBox.
   const rawEdges = [];
   const pairCounts = new Map();
   const dirPairs = new Set();
+  let maxSelfCount = 0;
 
   for (const node of nodes) {
     for (const thr of node.throws) {
@@ -305,6 +211,9 @@ export function buildOrbitGraphModelFromMhn(mhn, orbitColorMap = null, decompose
       const slot = pairCounts.get(key) || 0;
       pairCounts.set(key, slot + 1);
       dirPairs.add(key);
+      if (toIdx === node.index && slot + 1 > maxSelfCount) {
+        maxSelfCount = slot + 1;
+      }
 
       rawEdges.push({
         fromIdx: node.index,
@@ -321,14 +230,105 @@ export function buildOrbitGraphModelFromMhn(mhn, orbitColorMap = null, decompose
     }
   }
 
-  // Step 5: Compute SVG paths for self-loops (outside ring) and chords (inside ring).
+  // Step 3: Compute adaptive ring geometry & node positions clockwise from 12 o'clock.
+  const fontSize = N > 18 ? 11 : (N > 12 ? 12 : 13.5);
+  const charW = fontSize * 0.62;
+  let maxNodeRx = 14;
+  let maxNodeRy = 13;
+  for (const node of nodes) {
+    const w = Math.max(24, node.label.length * charW + 12);
+    node.rx = w / 2;
+    node.ry = fontSize * 0.92;
+    if (node.rx > maxNodeRx) maxNodeRx = node.rx;
+    if (node.ry > maxNodeRy) maxNodeRy = node.ry;
+  }
+
+  // Build width-aware angular gaps between consecutive nodes so wide multiplex pills
+  // like [6x4x] never overlap neighboring nodes, while sync (L,R) pairs stay visibly grouped.
+  const syncLeftSet = new Set(syncPairs.map(p => p.leftIdx));
+  const weights = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const cur = nodes[i];
+    const next = nodes[(i + 1) % N];
+    const pad = syncLeftSet.has(i) ? 14 : 24;
+    weights[i] = cur.rx + next.rx + pad;
+  }
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+  const maxSelfReach = maxSelfCount > 0 ? (26 + (maxSelfCount - 1) * 11) : 14;
+  const outerPad = Math.max(maxNodeRx + maxSelfReach, maxNodeRy + maxSelfReach, 42);
+
+  let width, height, cx, cy, ringRadius;
+  if (N === 1) {
+    const loopExtra = maxSelfCount > 0 ? (maxSelfReach + 16) : 28;
+    width = Math.max(160, Math.round((maxNodeRx + maxSelfReach + 18) * 2));
+    height = Math.max(112, Math.round(maxNodeRy * 2 + loopExtra + 34));
+    cx = width / 2;
+    cy = height - maxNodeRy - 22;
+    ringRadius = 0;
+    nodes[0].angle = -Math.PI / 2;
+    nodes[0].x = cx;
+    nodes[0].y = cy;
+  } else if (N === 2) {
+    ringRadius = Math.max(54, (nodes[0].rx + nodes[1].rx + 32) / 2);
+    width = Math.round((ringRadius + outerPad) * 2);
+    height = Math.max(170, Math.round((maxNodeRy + Math.max(maxSelfReach, 34) + 28) * 2));
+    cx = width / 2;
+    cy = height / 2;
+    nodes[0].angle = Math.PI;
+    nodes[1].angle = 0;
+    nodes[0].x = cx - ringRadius;
+    nodes[0].y = cy;
+    nodes[1].x = cx + ringRadius;
+    nodes[1].y = cy;
+  } else {
+    // Size the internal viewBox directly from the required circumference (CSS scales cleanly to <= 320px).
+    ringRadius = Math.max(66, totalWeight / (2 * Math.PI));
+    const size = Math.round((ringRadius + outerPad) * 2);
+    width = size;
+    height = size;
+    cx = width / 2;
+    cy = height / 2;
+
+    let cum = 0;
+    const startAngle = (syncPairs.length > 0 && syncPairs[0].leftIdx === 0)
+      ? -Math.PI / 2 - (weights[0] / totalWeight) * Math.PI
+      : -Math.PI / 2;
+    for (let i = 0; i < N; i++) {
+      const angle = startAngle + (cum / totalWeight) * 2 * Math.PI;
+      nodes[i].angle = angle;
+      nodes[i].x = cx + ringRadius * Math.cos(angle);
+      nodes[i].y = cy + ringRadius * Math.sin(angle);
+      cum += weights[i];
+    }
+  }
+
+  // Step 4: Build subtle connecting arcs behind sync pairs (L, R).
+  const syncArcs = syncPairs.map((pair) => {
+    const a = nodes[pair.leftIdx];
+    const b = nodes[pair.rightIdx];
+    const midAngle = Math.atan2((a.y + b.y) / 2 - cy, (a.x + b.x) / 2 - cx);
+    const badgeR = ringRadius + Math.max(a.ry, b.ry) + 12;
+    return {
+      groupIdx: pair.groupIdx,
+      leftIdx: pair.leftIdx,
+      rightIdx: pair.rightIdx,
+      x1: a.x,
+      y1: a.y,
+      x2: b.x,
+      y2: b.y,
+      hasBang: pair.hasBang,
+      bangX: cx + badgeR * Math.cos(midAngle),
+      bangY: cy + badgeR * Math.sin(midAngle),
+    };
+  });
+
+  // Step 5: Compute SVG paths for self-loops (outside ring) and chords (strictly inside ring).
   const arcs = rawEdges.map((edge) => {
     const totalParallel = pairCounts.get(edge.key) || 1;
     const from = nodes[edge.fromIdx];
     const to = nodes[edge.toIdx];
 
     if (edge.isSelf) {
-      // Outward radial unit vector
       let rxDir, ryDir;
       if (N === 1) {
         rxDir = 0;
@@ -345,7 +345,7 @@ export function buildOrbitGraphModelFromMhn(mhn, orbitColorMap = null, decompose
 
       const baseRim = ellipseRadiusAlong(from.rx, from.ry, rxDir, ryDir);
       const spread = 6 + edge.slot * 2.5;
-      const loopHeight = 22 + edge.slot * 9;
+      const loopHeight = 22 + edge.slot * 10;
       const loopWidth = 15 + edge.slot * 5;
 
       const sx = from.x + rxDir * (baseRim - 1) - txDir * spread;
@@ -383,29 +383,49 @@ export function buildOrbitGraphModelFromMhn(mhn, orbitColorMap = null, decompose
     const ny = dx / dist;
 
     const hasReverse = dirPairs.has(`${edge.toIdx}->${edge.fromIdx}`);
-    const parallelOffset = (edge.slot - (totalParallel - 1) / 2) * 18;
+    const toCenterX = cx - mx;
+    const toCenterY = cy - my;
+    const centerDist = Math.hypot(toCenterX, toCenterY);
 
     let qx, qy;
-    if (hasReverse || N === 2) {
-      // Opposite-direction 2-cycles bow symmetrically to opposite sides of the chord line
-      const bow = Math.min(34, Math.max(16, dist * 0.24)) + parallelOffset;
+    if (N === 2 || centerDist < 12) {
+      // 2-node or near-diameter chord: bow cleanly to the right-hand side of directed edge
+      // (so opposite directions form a symmetric lens through the open interior).
+      const parallelOffset = (edge.slot - (totalParallel - 1) / 2) * 16;
+      const bow = (hasReverse || N === 2 ? Math.min(34, Math.max(18, dist * 0.24)) : 18) + parallelOffset;
       qx = mx + nx * bow;
       qy = my + ny * bow;
     } else {
-      // Pull chord gracefully toward ring center, plus fan out parallel multiplex throws
-      const toCenterX = cx - mx;
-      const toCenterY = cy - my;
-      const centerDist = Math.hypot(toCenterX, toCenterY);
-      if (centerDist < 6) {
-        // Near-diameter chord: give it a gentle right-hand curve
-        const bow = 20 + parallelOffset;
-        qx = mx + nx * bow;
-        qy = my + ny * bow;
-      } else {
-        const pull = 0.42;
-        qx = mx + toCenterX * pull + nx * parallelOffset;
-        qy = my + toCenterY * pull + ny * parallelOffset;
+      // Non-diameter chord on N >= 3: ALWAYS pull strictly INWARD toward the ring center
+      // so chords never bow outward across intermediate nodes on the perimeter!
+      const inUx = toCenterX / centerDist;
+      const inUy = toCenterY / centerDist;
+
+      // Minimum inward displacement for the Bezier control point so the curve midpoint
+      // clears intermediate node pills on the ring.
+      const safeRadius = Math.max(0, ringRadius - Math.max(maxNodeRx * 0.85, maxNodeRy) - 10);
+      const minMidShift = Math.max(0, centerDist - safeRadius);
+      const baseShift = Math.max(centerDist * 0.42, minMidShift * 2.1, 18);
+
+      // Separate opposite-direction 2-cycles by nesting one deeper inside than the other
+      // (clockwise short arc outer-interior, counter-clockwise inner-interior).
+      let shift = baseShift;
+      if (hasReverse) {
+        const isClockwiseEdge = (nx * inUx + ny * inUy) > 0;
+        shift = isClockwiseEdge ? Math.max(baseShift, minMidShift * 2.0 + 10) : (baseShift + 26);
       }
+
+      // Fan parallel multiplex throws further inward so they nest cleanly without touching outer nodes.
+      if (totalParallel > 1) {
+        shift += edge.slot * 16;
+      }
+
+      // Cap shift so chords don't overshoot past the opposite side of the ring.
+      const maxShift = centerDist + ringRadius * 0.45;
+      shift = Math.min(shift, maxShift);
+
+      qx = mx + inUx * shift;
+      qy = my + inUy * shift;
     }
 
     // Trim start and end points to node ellipse boundaries so arrows never hide behind labels
