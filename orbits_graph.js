@@ -11,70 +11,34 @@ import {
 // High-contrast default orbit colors (used if no external orbitColorMap is provided).
 const DEFAULT_ORBIT_COLORS = CURATED_PALETTE;
 
-const MAX_ARC_RY = 76;
-const PAD_Y = 14;
-
-// Shared two-pass arc geometry + SVG path builder for both legacy and MHN orbit graphs.
-function buildArcsLayout(rawEdges, rowHeight) {
-  const pendingArcs = [];
-  let maxTopArc = 16;
-  let maxBottomArc = 16;
-
-  for (const edge of rawEdges) {
-    const { x1, x2, isSelf, orbitId, color, fromBeat, toBeat, label } = edge;
-    if (isSelf && Math.abs(x2 - x1) < 1) {
-      const loopH = 28;
-      maxTopArc = Math.max(maxTopArc, loopH);
-      pendingArcs.push({ type: 'self', x1, x2, loopH, orbitId, color, fromBeat, toBeat, label });
-    } else if (x2 > x1) {
-      const rx = (x2 - x1) / 2;
-      const ry = Math.min(MAX_ARC_RY, Math.max(20, rx * 0.68));
-      maxTopArc = Math.max(maxTopArc, ry);
-      pendingArcs.push({ type: 'forward', x1, x2, rx, ry, orbitId, color, fromBeat, toBeat, label });
-    } else {
-      const rx = (x1 - x2) / 2;
-      const ry = Math.min(MAX_ARC_RY, Math.max(20, rx * 0.68));
-      maxBottomArc = Math.max(maxBottomArc, ry);
-      pendingArcs.push({ type: 'backward', x1, x2, rx, ry, orbitId, color, fromBeat, toBeat, label });
-    }
-  }
-
-  const rowTop = Math.ceil(PAD_Y + maxTopArc);
-  const rowY = rowTop + rowHeight / 2;
-  const rowBottom = rowTop + rowHeight;
-  const totalHeight = Math.ceil(rowBottom + maxBottomArc + PAD_Y);
-
-  const arcs = pendingArcs.map(arc => {
-    let d;
-    if (arc.type === 'self') {
-      const y = rowTop - 2;
-      d = `M ${arc.x1 - 2.5} ${y} C ${arc.x1 - 16} ${y - arc.loopH}, ${arc.x1 + 14} ${y - arc.loopH}, ${arc.x1 + 2.5} ${y - 2}`;
-    } else if (arc.type === 'forward') {
-      const y = rowTop - 2;
-      d = `M ${arc.x1} ${y} A ${arc.rx} ${arc.ry} 0 0 1 ${arc.x2} ${y - 3}`;
-    } else {
-      const y = rowBottom + 2;
-      d = `M ${arc.x1} ${y} A ${arc.rx} ${arc.ry} 0 0 1 ${arc.x2} ${y + 3}`;
-    }
-    return { ...arc, d };
-  });
-
-  return { rowTop, rowY, rowBottom, totalHeight, arcs };
+// Distance from ellipse center (0,0) to boundary along unit vector (ux, uy).
+function ellipseRadiusAlong(rx, ry, ux, uy) {
+  const denom = Math.hypot(ux / rx, uy / ry);
+  return denom > 1e-6 ? 1 / denom : Math.min(rx, ry);
 }
 
-// Pure layout builder for a juggling-graph SVG diagram directly from an MHN pattern.
-// Supports pure async, pure sync, '*', '!', 'L'/'R', async 'x', odd-in-sync, and mixed transitions.
+// Pure layout builder for a circular juggling-graph SVG diagram (inspired by
+// jbuckland.com/juggling-graph) directly from an MHN pattern:
+// - Beats run clockwise from 12 o'clock around a periodic ring (no horizontal scrolling)
+// - Sync pairs (L,R) cluster cleanly together; multiplex beats get light-blue pills
+// - Throws between beats curve as smooth interior Bezier chords (opposite directions
+//   and parallel multiplex throws fan apart so arrows never collide)
+// - Self-throws loop cleanly outside the ring
 export function buildOrbitGraphModelFromMhn(mhn, orbitColorMap = null, decomposed = null) {
   if (!mhn || mhn.period === 0 || !mhn.items || mhn.items.length === 0) {
     return {
-      width: 120,
-      height: 80,
-      rowY: 40,
-      rowHeight: 28,
-      tokens: [],
-      multiplexBoxes: [],
+      layout: 'circular',
+      width: 160,
+      height: 110,
+      cx: 80,
+      cy: 55,
+      ringRadius: 0,
+      nodes: [],
+      syncArcs: [],
       arcs: [],
       orbits: [],
+      tokens: [],
+      hasStar: false,
     };
   }
 
@@ -88,134 +52,394 @@ export function buildOrbitGraphModelFromMhn(mhn, orbitColorMap = null, decompose
     return DEFAULT_ORBIT_COLORS[orbitId % DEFAULT_ORBIT_COLORS.length];
   };
 
+  // Step 1: Collect chronological ring nodes from mhn.items.
+  const nodes = [];
   const tokens = [];
-  const multiplexBoxes = [];
-  const landingX = [new Array(mhn.period), new Array(mhn.period)];
+  const syncPairs = [];
+  const cellToNodeIdx = [new Array(mhn.period).fill(-1), new Array(mhn.period).fill(-1)];
+  let pendingHandPrefix = '';
+  let hasStar = false;
 
-  const PAD_X = 18;
-  const ROW_H = 26;
-  let cursorX = PAD_X;
+  const makeCellNode = (hand, beat, { forceMultiplex = false, handPrefix = '', syncGroup = -1, syncSide = null, hasBang = false } = {}) => {
+    const rawThrows = mhn.cells[hand][beat] || [];
+    const throws = rawThrows.length > 0 ? rawThrows : [{ value: 0, crosses: false }];
+    const isZero = throws.length === 1 && throws[0].value === 0;
+    const isMultiplex = !isZero && (forceMultiplex || throws.length > 1);
 
-  const pushToken = (kind, text, width, extra = {}) => {
-    const tok = {
-      kind,
-      text,
-      x: cursorX,
-      width,
-      cx: cursorX + width / 2,
-      hand: extra.hand ?? -1,
-      beatIndex: extra.beatIndex ?? -1,
-      throwIndex: extra.throwIndex ?? -1,
-      value: extra.value ?? 0,
-      crosses: extra.crosses ?? false,
-      orbitId: extra.orbitId ?? -1,
-    };
-    tokens.push(tok);
-    cursorX += width;
-    return tok;
-  };
-
-  const emitCell = (hand, beat, forceMultiplex = false) => {
-    const throws = mhn.cells[hand][beat] || [];
-    if (throws.length === 0) {
-      const tok = pushToken('throw', '0', 22, {
-        hand,
-        beatIndex: beat,
-        throwIndex: 0,
-        value: 0,
-        crosses: false,
-        orbitId: -1,
-      });
-      landingX[hand][beat] = tok.cx;
-      return;
+    let throwText;
+    if (isZero) {
+      throwText = '0';
+    } else if (isMultiplex) {
+      let inner = '';
+      for (let j = 0; j < throws.length; j++) {
+        const tStr = formatMhnThrow(throws[j]);
+        if (j > 0 && tStr.startsWith('x')) {
+          inner += ' ';
+        }
+        inner += tStr;
+      }
+      throwText = `[${inner}]`;
+    } else {
+      throwText = formatMhnThrow(throws[0]);
     }
 
-    if (forceMultiplex || throws.length > 1) {
-      const boxStart = cursorX;
-      const openTok = pushToken('punct', '[', 14, { hand, beatIndex: beat });
-      landingX[hand][beat] = openTok.cx;
-      for (let j = 0; j < throws.length; j++) {
-        const thr = throws[j];
-        const label = formatMhnThrow(thr);
-        const w = label.length > 1 ? 28 : 22;
-        pushToken('throw', label, w, {
-          hand,
-          beatIndex: beat,
+    const label = `${handPrefix}${throwText}`;
+    const orbitIds = [];
+    const throwEntries = [];
+    for (let j = 0; j < rawThrows.length; j++) {
+      const thr = rawThrows[j];
+      const oid = throwOrbitIds[hand][beat][j];
+      if (thr.value > 0) {
+        if (oid >= 0 && !orbitIds.includes(oid)) {
+          orbitIds.push(oid);
+        }
+        throwEntries.push({
           throwIndex: j,
           value: thr.value,
           crosses: thr.crosses,
-          orbitId: throwOrbitIds[hand][beat][j],
+          orbitId: oid,
+          text: formatMhnThrow(thr),
         });
       }
-      pushToken('punct', ']', 14, { hand, beatIndex: beat });
-      multiplexBoxes.push({ x: boxStart, width: cursorX - boxStart, beatIndex: beat, hand });
-    } else {
-      const thr = throws[0];
-      const label = formatMhnThrow(thr);
-      const w = label.length > 1 ? 30 : 24;
-      const tok = pushToken('throw', label, w, {
-        hand,
-        beatIndex: beat,
-        throwIndex: 0,
-        value: thr.value,
-        crosses: thr.crosses,
-        orbitId: throwOrbitIds[hand][beat][0],
-      });
-      landingX[hand][beat] = tok.cx;
     }
+
+    const idx = nodes.length;
+    cellToNodeIdx[hand][beat] = idx;
+    nodes.push({
+      index: idx,
+      hand,
+      beatIndex: beat,
+      label,
+      throwText,
+      handPrefix,
+      isZero,
+      isMultiplex,
+      syncGroup,
+      syncSide,
+      hasBang,
+      orbitIds,
+      throws: throwEntries,
+      angle: -Math.PI / 2,
+      x: 0,
+      y: 0,
+      rx: 14,
+      ry: 13,
+    });
+    return idx;
   };
 
   for (const item of mhn.items) {
     if (item.kind === 'hand') {
-      pushToken('punct', item.text, 16);
+      pendingHandPrefix += item.text;
+      tokens.push({ kind: 'punct', text: item.text });
     } else if (item.kind === 'star') {
-      pushToken('punct', '*', 14);
+      hasStar = true;
+      tokens.push({ kind: 'punct', text: '*' });
     } else if (item.kind === 'async') {
-      emitCell(item.hand, item.beat, item.isMultiplex && (mhn.cells[item.hand][item.beat]?.length || 0) > 1);
+      const isMultiplex = item.isMultiplex && (mhn.cells[item.hand][item.beat]?.length || 0) > 1;
+      const idx = makeCellNode(item.hand, item.beat, {
+        forceMultiplex: isMultiplex,
+        handPrefix: pendingHandPrefix,
+      });
+      pendingHandPrefix = '';
+      tokens.push({ kind: 'throw', text: nodes[idx].throwText, nodeIndex: idx });
     } else if (item.kind === 'sync') {
-      pushToken('punct', '(', 12);
-      emitCell(LEFT, item.beat);
-      pushToken('punct', ',', 10);
-      emitCell(RIGHT, item.beat);
-      pushToken('punct', ')', 12);
+      const groupIdx = syncPairs.length;
+      const prefix = pendingHandPrefix;
+      pendingHandPrefix = '';
+      tokens.push({ kind: 'punct', text: '(' });
+      const leftIdx = makeCellNode(LEFT, item.beat, {
+        handPrefix: prefix,
+        syncGroup: groupIdx,
+        syncSide: 'left',
+      });
+      tokens.push({ kind: 'throw', text: nodes[leftIdx].throwText, nodeIndex: leftIdx });
+      tokens.push({ kind: 'punct', text: ',' });
+      const rightIdx = makeCellNode(RIGHT, item.beat, {
+        syncGroup: groupIdx,
+        syncSide: 'right',
+        hasBang: Boolean(item.hasBang),
+      });
+      tokens.push({ kind: 'throw', text: nodes[rightIdx].throwText, nodeIndex: rightIdx });
+      tokens.push({ kind: 'punct', text: ')' });
       if (item.hasBang) {
-        pushToken('punct', '!', 10);
+        tokens.push({ kind: 'punct', text: '!' });
+      }
+      syncPairs.push({ groupIdx, leftIdx, rightIdx, hasBang: Boolean(item.hasBang) });
+    }
+  }
+
+  const N = nodes.length;
+  if (N === 0) {
+    return {
+      layout: 'circular',
+      width: 160,
+      height: 110,
+      cx: 80,
+      cy: 55,
+      ringRadius: 0,
+      nodes: [],
+      syncArcs: [],
+      arcs: [],
+      orbits: [],
+      tokens,
+      hasStar,
+    };
+  }
+
+  // Step 2: Compute adaptive ring geometry & node positions clockwise from 12 o'clock.
+  const fontSize = N > 18 ? 11 : (N > 12 ? 12 : 13.5);
+  const charW = fontSize * 0.62;
+  let maxNodeRx = 14;
+  for (const node of nodes) {
+    const w = Math.max(24, node.label.length * charW + 12);
+    node.rx = w / 2;
+    node.ry = fontSize * 0.92;
+    if (node.rx > maxNodeRx) {
+      maxNodeRx = node.rx;
+    }
+  }
+
+  // Build width-aware angular gaps between consecutive nodes so wide multiplex pills
+  // like [6x4x] never overlap neighboring nodes, while sync (L,R) pairs stay visibly grouped.
+  const syncLeftSet = new Set(syncPairs.map(p => p.leftIdx));
+  const weights = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const cur = nodes[i];
+    const next = nodes[(i + 1) % N];
+    const pad = syncLeftSet.has(i) ? 14 : 24;
+    weights[i] = cur.rx + next.rx + pad;
+  }
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+  let width, height, cx, cy, ringRadius;
+  if (N === 1) {
+    width = 160;
+    height = 112;
+    cx = 80;
+    cy = 74;
+    ringRadius = 0;
+    nodes[0].angle = -Math.PI / 2;
+    nodes[0].x = cx;
+    nodes[0].y = cy;
+  } else {
+    // Size the ring directly from the true required circumference so every adjacent pair
+    // has breathing room; keep viewBox compact and let SVG scale cleanly within 320px.
+    const idealR = Math.max(N === 2 ? 54 : 66, totalWeight / (2 * Math.PI));
+    const outerPad = Math.max(maxNodeRx + 28, 44);
+    const size = Math.min(360, Math.round((idealR + outerPad) * 2));
+    ringRadius = Math.max(46, size / 2 - outerPad);
+
+    width = size;
+    height = N === 2 ? Math.min(size, 210) : size;
+    cx = width / 2;
+    cy = height / 2;
+
+    if (N === 2) {
+      // Place 2-node patterns horizontally (left & right) so chords arc cleanly above and below.
+      ringRadius = Math.max(ringRadius, (nodes[0].rx + nodes[1].rx + 28) / 2);
+      width = Math.max(width, Math.round((ringRadius + maxNodeRx + 30) * 2));
+      cx = width / 2;
+      nodes[0].angle = Math.PI;
+      nodes[1].angle = 0;
+      nodes[0].x = cx - ringRadius;
+      nodes[0].y = cy;
+      nodes[1].x = cx + ringRadius;
+      nodes[1].y = cy;
+    } else {
+      let cum = 0;
+      // Start at 12 o'clock (-pi/2); if beat 0 is a sync pair, center the pair near 12 o'clock.
+      const startAngle = (syncPairs.length > 0 && syncPairs[0].leftIdx === 0)
+        ? -Math.PI / 2 - (weights[0] / totalWeight) * Math.PI
+        : -Math.PI / 2;
+      for (let i = 0; i < N; i++) {
+        const angle = startAngle + (cum / totalWeight) * 2 * Math.PI;
+        nodes[i].angle = angle;
+        nodes[i].x = cx + ringRadius * Math.cos(angle);
+        nodes[i].y = cy + ringRadius * Math.sin(angle);
+        cum += weights[i];
       }
     }
   }
 
-  const totalWidth = Math.max(120, cursorX + PAD_X);
+  // Step 3: Build subtle connecting arcs behind sync pairs (L, R).
+  const syncArcs = syncPairs.map((pair) => {
+    const a = nodes[pair.leftIdx];
+    const b = nodes[pair.rightIdx];
+    const midAngle = Math.atan2((a.y + b.y) / 2 - cy, (a.x + b.x) / 2 - cx);
+    const badgeR = ringRadius + Math.max(a.ry, b.ry) + 12;
+    return {
+      groupIdx: pair.groupIdx,
+      leftIdx: pair.leftIdx,
+      rightIdx: pair.rightIdx,
+      x1: a.x,
+      y1: a.y,
+      x2: b.x,
+      y2: b.y,
+      hasBang: pair.hasBang,
+      bangX: cx + badgeR * Math.cos(midAngle),
+      bangY: cy + badgeR * Math.sin(midAngle),
+    };
+  });
 
+  // Step 4: Collect directed edges and group parallel / anti-parallel edges for clean separation.
   const rawEdges = [];
-  for (const tok of tokens) {
-    if (tok.kind !== 'throw' || tok.value === 0) {
-      continue;
+  const pairCounts = new Map();
+  const dirPairs = new Set();
+
+  for (const node of nodes) {
+    for (const thr of node.throws) {
+      const { hand: dh, beat: dt } = destCellForThrow(
+        node.hand,
+        node.beatIndex,
+        thr.value,
+        thr.crosses,
+        mhn.period,
+        sr
+      );
+      const toIdx = cellToNodeIdx[dh][dt];
+      if (toIdx < 0) {
+        continue;
+      }
+      const key = `${node.index}->${toIdx}`;
+      const slot = pairCounts.get(key) || 0;
+      pairCounts.set(key, slot + 1);
+      dirPairs.add(key);
+
+      rawEdges.push({
+        fromIdx: node.index,
+        toIdx,
+        fromBeat: node.beatIndex,
+        toBeat: dt,
+        isSelf: toIdx === node.index,
+        orbitId: thr.orbitId,
+        color: colorForOrbit(thr.orbitId),
+        label: thr.text,
+        slot,
+        key,
+      });
     }
-    const { hand: dh, beat: dt } = destCellForThrow(
-      tok.hand,
-      tok.beatIndex,
-      tok.value,
-      tok.crosses,
-      mhn.period,
-      sr
-    );
-    const x2 = landingX[dh][dt];
-    if (x2 === undefined) {
-      continue;
-    }
-    rawEdges.push({
-      x1: tok.cx,
-      x2,
-      isSelf: dh === tok.hand && dt === tok.beatIndex,
-      orbitId: tok.orbitId,
-      color: colorForOrbit(tok.orbitId),
-      fromBeat: tok.beatIndex,
-      toBeat: dt,
-      label: tok.text,
-    });
   }
 
-  const { rowTop, rowY, rowBottom, totalHeight, arcs } = buildArcsLayout(rawEdges, ROW_H);
+  // Step 5: Compute SVG paths for self-loops (outside ring) and chords (inside ring).
+  const arcs = rawEdges.map((edge) => {
+    const totalParallel = pairCounts.get(edge.key) || 1;
+    const from = nodes[edge.fromIdx];
+    const to = nodes[edge.toIdx];
+
+    if (edge.isSelf) {
+      // Outward radial unit vector
+      let rxDir, ryDir;
+      if (N === 1) {
+        rxDir = 0;
+        ryDir = -1;
+      } else {
+        const dx = from.x - cx;
+        const dy = from.y - cy;
+        const len = Math.hypot(dx, dy) || 1;
+        rxDir = dx / len;
+        ryDir = dy / len;
+      }
+      const txDir = -ryDir;
+      const tyDir = rxDir;
+
+      const baseRim = ellipseRadiusAlong(from.rx, from.ry, rxDir, ryDir);
+      const spread = 6 + edge.slot * 2.5;
+      const loopHeight = 22 + edge.slot * 9;
+      const loopWidth = 15 + edge.slot * 5;
+
+      const sx = from.x + rxDir * (baseRim - 1) - txDir * spread;
+      const sy = from.y + ryDir * (baseRim - 1) - tyDir * spread;
+      const ex = from.x + rxDir * (baseRim + 2) + txDir * spread;
+      const ey = from.y + ryDir * (baseRim + 2) + tyDir * spread;
+
+      const c1x = from.x + rxDir * (baseRim + loopHeight) - txDir * loopWidth;
+      const c1y = from.y + ryDir * (baseRim + loopHeight) - tyDir * loopWidth;
+      const c2x = from.x + rxDir * (baseRim + loopHeight) + txDir * loopWidth;
+      const c2y = from.y + ryDir * (baseRim + loopHeight) + tyDir * loopWidth;
+
+      return {
+        type: 'self',
+        fromIdx: edge.fromIdx,
+        toIdx: edge.toIdx,
+        fromBeat: edge.fromBeat,
+        toBeat: edge.toBeat,
+        orbitId: edge.orbitId,
+        color: edge.color,
+        label: edge.label,
+        d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`,
+      };
+    }
+
+    // Directed chord from `from` to `to`
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const mx = (from.x + to.x) / 2;
+    const my = (from.y + to.y) / 2;
+
+    // Right-hand perpendicular normal to directed edge from -> to
+    const nx = -dy / dist;
+    const ny = dx / dist;
+
+    const hasReverse = dirPairs.has(`${edge.toIdx}->${edge.fromIdx}`);
+    const parallelOffset = (edge.slot - (totalParallel - 1) / 2) * 18;
+
+    let qx, qy;
+    if (hasReverse || N === 2) {
+      // Opposite-direction 2-cycles bow symmetrically to opposite sides of the chord line
+      const bow = Math.min(34, Math.max(16, dist * 0.24)) + parallelOffset;
+      qx = mx + nx * bow;
+      qy = my + ny * bow;
+    } else {
+      // Pull chord gracefully toward ring center, plus fan out parallel multiplex throws
+      const toCenterX = cx - mx;
+      const toCenterY = cy - my;
+      const centerDist = Math.hypot(toCenterX, toCenterY);
+      if (centerDist < 6) {
+        // Near-diameter chord: give it a gentle right-hand curve
+        const bow = 20 + parallelOffset;
+        qx = mx + nx * bow;
+        qy = my + ny * bow;
+      } else {
+        const pull = 0.42;
+        qx = mx + toCenterX * pull + nx * parallelOffset;
+        qy = my + toCenterY * pull + ny * parallelOffset;
+      }
+    }
+
+    // Trim start and end points to node ellipse boundaries so arrows never hide behind labels
+    const sDx = qx - from.x;
+    const sDy = qy - from.y;
+    const sLen = Math.hypot(sDx, sDy) || 1;
+    const sUx = sDx / sLen;
+    const sUy = sDy / sLen;
+    const sOff = ellipseRadiusAlong(from.rx, from.ry, sUx, sUy) + 1.5;
+
+    const eDx = qx - to.x;
+    const eDy = qy - to.y;
+    const eLen = Math.hypot(eDx, eDy) || 1;
+    const eUx = eDx / eLen;
+    const eUy = eDy / eLen;
+    const eOff = ellipseRadiusAlong(to.rx, to.ry, eUx, eUy) + 3.5;
+
+    const sx = from.x + sUx * sOff;
+    const sy = from.y + sUy * sOff;
+    const ex = to.x + eUx * eOff;
+    const ey = to.y + eUy * eOff;
+
+    return {
+      type: 'chord',
+      fromIdx: edge.fromIdx,
+      toIdx: edge.toIdx,
+      fromBeat: edge.fromBeat,
+      toBeat: edge.toBeat,
+      orbitId: edge.orbitId,
+      color: edge.color,
+      label: edge.label,
+      d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${qx.toFixed(1)} ${qy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
+    };
+  });
 
   const orbits = orbitSummaries.map(summary => ({
     id: summary.id,
@@ -225,16 +449,19 @@ export function buildOrbitGraphModelFromMhn(mhn, orbitColorMap = null, decompose
   }));
 
   return {
-    width: totalWidth,
-    height: totalHeight,
-    rowTop,
-    rowY,
-    rowBottom,
-    rowHeight: ROW_H,
-    tokens,
-    multiplexBoxes,
+    layout: 'circular',
+    width,
+    height,
+    cx,
+    cy,
+    ringRadius,
+    fontSize,
+    nodes,
+    syncArcs,
     arcs,
     orbits,
+    tokens,
+    hasStar,
   };
 }
 
@@ -248,13 +475,13 @@ function svgEl(tag, attrs = {}) {
   return el;
 }
 
-// Renders the juggling-graph SVG + interactive orbit legend into `container`.
+// Renders the circular juggling-graph SVG into `container` with hover-to-highlight orbits.
 export function renderOrbitGraph(container, model) {
   if (!container) {
     return;
   }
 
-  if (!model || model.tokens.length === 0) {
+  if (!model || model.nodes.length === 0) {
     container.replaceChildren();
     return;
   }
@@ -262,22 +489,16 @@ export function renderOrbitGraph(container, model) {
   const wrapper = document.createElement('div');
   wrapper.className = 'orbits-graph-wrap';
 
-  const svgWrap = document.createElement('div');
-  svgWrap.className = 'orbits-svg-scroll';
-
   const svg = svgEl('svg', {
     viewBox: `0 0 ${model.width} ${model.height}`,
     width: model.width,
     height: model.height,
     class: 'orbits-svg',
     role: 'img',
-    'aria-label': 'Siteswap orbits graph',
+    'aria-label': 'Circular siteswap orbits graph',
   });
-  // Keep short patterns at natural 1:1 size and let very wide patterns stay readable
-  // (scaling gently down to ~78% before enabling horizontal scroll).
-  svg.style.minWidth = `${Math.round(model.width * 0.78)}px`;
 
-  // Define crisp directional arrowheads per unique color
+  // Directional arrowheads per unique orbit color
   const defs = svgEl('defs');
   const colorToMarkerId = new Map();
   let markerCounter = 0;
@@ -288,10 +509,10 @@ export function renderOrbitGraph(container, model) {
       const marker = svgEl('marker', {
         id: markerId,
         viewBox: '0 0 10 8',
-        refX: '9',
+        refX: '8.5',
         refY: '4',
-        markerWidth: '9',
-        markerHeight: '7.5',
+        markerWidth: '8.5',
+        markerHeight: '7',
         orient: 'auto',
         markerUnits: 'userSpaceOnUse',
       });
@@ -304,48 +525,47 @@ export function renderOrbitGraph(container, model) {
   }
   svg.appendChild(defs);
 
-  // Subtle token row strip (matching ambuc/juggling-graph's soft pill backdrop)
-  const firstTok = model.tokens[0];
-  const lastTok = model.tokens[model.tokens.length - 1];
-  svg.appendChild(svgEl('rect', {
-    x: firstTok.x - 2,
-    y: model.rowTop,
-    width: (lastTok.x + lastTok.width) - firstTok.x + 4,
-    height: model.rowHeight,
-    rx: 6,
-    fill: '#f4f4f4',
-  }));
-
-  // Light-blue multiplex grouping pills (matching ambuc/juggling-graph)
-  for (const box of model.multiplexBoxes) {
-    svg.appendChild(svgEl('rect', {
-      x: box.x,
-      y: model.rowTop - 1,
-      width: box.width,
-      height: model.rowHeight + 2,
-      rx: 5,
-      fill: '#d4ebf2',
+  // Subtle background clock ring for N >= 3
+  if (model.ringRadius > 0 && model.nodes.length >= 3) {
+    svg.appendChild(svgEl('circle', {
+      cx: model.cx,
+      cy: model.cy,
+      r: model.ringRadius,
+      fill: 'none',
+      stroke: '#e8e8e8',
+      'stroke-width': '1.2',
+      'stroke-dasharray': '3 4',
     }));
   }
 
-  // Expression tokens
-  const tokGroup = svgEl('g', { class: 'orbits-tokens' });
-  for (const tok of model.tokens) {
-    const textEl = svgEl('text', {
-      x: tok.cx,
-      y: model.rowY + 5,
-      'text-anchor': 'middle',
-      class: tok.kind === 'throw' ? 'orbit-token-throw' : 'orbit-token-punct',
-    });
-    if (tok.orbitId >= 0) {
-      textEl.dataset.orbitId = String(tok.orbitId);
+  // Subtle connectors grouping sync (L,R) pairs
+  if (model.syncArcs.length > 0) {
+    const syncGroup = svgEl('g', { class: 'orbits-sync-links' });
+    for (const sa of model.syncArcs) {
+      syncGroup.appendChild(svgEl('line', {
+        x1: sa.x1.toFixed(1),
+        y1: sa.y1.toFixed(1),
+        x2: sa.x2.toFixed(1),
+        y2: sa.y2.toFixed(1),
+        stroke: '#c8c8c8',
+        'stroke-width': '6',
+        'stroke-linecap': 'round',
+      }));
+      if (sa.hasBang) {
+        const bangEl = svgEl('text', {
+          x: sa.bangX.toFixed(1),
+          y: (sa.bangY + 4).toFixed(1),
+          'text-anchor': 'middle',
+          class: 'orbit-token-punct',
+        });
+        bangEl.textContent = '!';
+        syncGroup.appendChild(bangEl);
+      }
     }
-    textEl.textContent = tok.text;
-    tokGroup.appendChild(textEl);
+    svg.appendChild(syncGroup);
   }
-  svg.appendChild(tokGroup);
 
-  // Directed orbit arcs
+  // Directed orbit arcs (rendered below node pills so labels always stay crisp)
   const arcGroup = svgEl('g', { class: 'orbits-arcs' });
   const arcElements = [];
   for (const arc of model.arcs) {
@@ -354,7 +574,7 @@ export function renderOrbitGraph(container, model) {
       d: arc.d,
       fill: 'none',
       stroke: arc.color,
-      'stroke-width': '1.6',
+      'stroke-width': '1.7',
       'marker-end': `url(#${markerId})`,
       class: 'orbit-arc',
     });
@@ -364,21 +584,83 @@ export function renderOrbitGraph(container, model) {
   }
   svg.appendChild(arcGroup);
 
-  svgWrap.appendChild(svg);
-  wrapper.appendChild(svgWrap);
+  // Beat nodes around the ring
+  const nodeGroup = svgEl('g', { class: 'orbits-nodes' });
+  const nodeElements = [];
+  for (const node of model.nodes) {
+    const g = svgEl('g', { class: 'orbit-node' });
+    g.dataset.orbitIds = node.orbitIds.join(',');
 
-  // Hover an arc to highlight its entire orbit cycle
-  const highlightOrbit = (activeId) => {
+    const pillW = node.rx * 2;
+    const pillH = node.ry * 2;
+    const isStart = node.index === 0;
+    const fill = node.isMultiplex ? '#d4ebf2' : '#f4f4f4';
+    const stroke = isStart ? '#555' : (node.isMultiplex ? '#8fbcd0' : '#ccc');
+
+    g.appendChild(svgEl('rect', {
+      x: (node.x - node.rx).toFixed(1),
+      y: (node.y - node.ry).toFixed(1),
+      width: pillW.toFixed(1),
+      height: pillH.toFixed(1),
+      rx: Math.min(node.ry, 11).toFixed(1),
+      fill,
+      stroke,
+      'stroke-width': isStart ? '1.6' : '1',
+    }));
+
+    const textEl = svgEl('text', {
+      x: node.x.toFixed(1),
+      y: (node.y + model.fontSize * 0.35).toFixed(1),
+      'text-anchor': 'middle',
+      class: node.isZero ? 'orbit-token-punct' : 'orbit-token-throw',
+      'font-size': `${model.fontSize}px`,
+    });
+    textEl.textContent = node.label;
+    g.appendChild(textEl);
+
+    nodeGroup.appendChild(g);
+    nodeElements.push(g);
+  }
+  svg.appendChild(nodeGroup);
+
+  // Subtle '*' badge in corner when explicit switch-repeat is active
+  if (model.hasStar) {
+    const starEl = svgEl('text', {
+      x: (model.width - 12).toFixed(1),
+      y: '18',
+      'text-anchor': 'end',
+      class: 'orbit-token-punct',
+    });
+    starEl.textContent = '*';
+    svg.appendChild(starEl);
+  }
+
+  wrapper.appendChild(svg);
+
+  // Hover any arc or beat node to highlight its orbit cycle(s)
+  const highlightOrbits = (activeSet) => {
     for (const el of arcElements) {
-      const match = activeId === null || el.dataset.orbitId === activeId;
+      const match = activeSet === null || activeSet.has(el.dataset.orbitId);
       el.classList.toggle('is-dimmed', !match);
-      el.classList.toggle('is-highlighted', activeId !== null && match);
+      el.classList.toggle('is-highlighted', activeSet !== null && match);
+    }
+    for (const el of nodeElements) {
+      const ids = el.dataset.orbitIds ? el.dataset.orbitIds.split(',') : [];
+      const match = activeSet === null || ids.some(id => activeSet.has(id));
+      el.classList.toggle('is-dimmed', !match);
     }
   };
 
   for (const el of arcElements) {
-    el.addEventListener('mouseenter', () => highlightOrbit(el.dataset.orbitId));
-    el.addEventListener('mouseleave', () => highlightOrbit(null));
+    el.addEventListener('mouseenter', () => highlightOrbits(new Set([el.dataset.orbitId])));
+    el.addEventListener('mouseleave', () => highlightOrbits(null));
+  }
+  for (const el of nodeElements) {
+    const ids = el.dataset.orbitIds ? el.dataset.orbitIds.split(',').filter(Boolean) : [];
+    if (ids.length > 0) {
+      el.addEventListener('mouseenter', () => highlightOrbits(new Set(ids)));
+      el.addEventListener('mouseleave', () => highlightOrbits(null));
+    }
   }
 
   container.replaceChildren(wrapper);

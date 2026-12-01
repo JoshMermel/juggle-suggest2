@@ -377,31 +377,39 @@ canvas {
   border-top: 1px solid #ddd;
 }
 
-.orbits-svg-scroll {
-  overflow-x: auto;
+.orbits-graph-wrap {
   border: 1px solid #ddd;
   background: #fff;
-  padding: 6px 4px;
+  padding: 6px;
 }
 
 .orbits-svg {
   display: block;
   margin: 0 auto;
-  max-width: 100%;
+  width: 100%;
+  max-width: 320px;
   height: auto;
 }
 
 .orbit-token-throw {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 15px;
   font-weight: 600;
   fill: #222;
 }
 
 .orbit-token-punct {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 15px;
+  font-size: 13px;
   fill: #666;
+}
+
+.orbit-node {
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.orbit-node.is-dimmed {
+  opacity: 0.35;
 }
 
 .orbit-arc {
@@ -410,11 +418,11 @@ canvas {
 }
 
 .orbit-arc.is-dimmed {
-  opacity: 0.18;
+  opacity: 0.15;
 }
 
 .orbit-arc.is-highlighted {
-  stroke-width: 2.4;
+  stroke-width: 2.5;
 }
 
 /* Ground-state entry/exit transitions */
